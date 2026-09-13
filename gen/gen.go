@@ -7,6 +7,7 @@ import (
 	"log"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -30,6 +31,11 @@ func (f *SrcFile) init() error {
 	for name := range reg.Structs {
 		f.Structures = append(f.Structures, name)
 	}
+	// Map iteration order is random, so without this the generator emits the same
+	// declarations in a different order on every run: every regeneration produces a
+	// diff of the whole file, and two developers regenerating the same input get
+	// different results.
+	sort.Strings(f.Structures)
 	f.readPackageName()
 	f.findAllImplementators()
 	return nil
@@ -77,6 +83,23 @@ func (f *SrcFile) GetStructureFile() (string, error) {
 		for _, fi := range si.Fields {
 			entry := fmt.Sprintf("\t\"%[1]s.%[2]s\": reflect.TypeOf(%[1]s{}.%[2]s),", className, fi.Name)
 			mapEntries = append(mapEntries, entry)
+
+			// A oneof is held in an interface field, so reflect.TypeOf on it yields
+			// nil and its members get no entry of their own. The copy addresses those
+			// members by name, so register each one under the type of the wrapper's
+			// inner field — the type the copy actually hands to the redefiner.
+			if fi.Kind != reflect.Interface {
+				continue
+			}
+			for _, wrapper := range f.findInterfaceImplementatorsByName(fi.TypeStr) {
+				wrapperSI := f.Registry.Structs[wrapper]
+				if wrapperSI == nil || len(wrapperSI.Fields) == 0 {
+					continue
+				}
+				inner := wrapperSI.Fields[0]
+				mapEntries = append(mapEntries, fmt.Sprintf(
+					"\t\"%[1]s.%[2]s\": reflect.TypeOf(%[3]s{}.%[2]s),", className, inner.Name, wrapper))
+			}
 		}
 
 		body.WriteString(generateGetValueUnsafePointerMethod(className, si, f.Registry.NamedTypes))
@@ -88,8 +111,46 @@ func (f *SrcFile) GetStructureFile() (string, error) {
 		"\n}\n"
 	result.WriteString(mapCode)
 	result.WriteString(getTypeMapMethodTemplate)
+	result.WriteString(f.generateOneofVariants())
 	result.Write(body.Bytes())
 	return result.String(), nil
+}
+
+// generateOneofVariants emits, for every message that carries a oneof, the concrete
+// wrappers that oneof can hold.
+//
+// A oneof lives in an interface field, and nothing at run time can enumerate the
+// implementors of an unexported interface. Without this, any schema walk — building
+// a field dictionary, indexing addressable paths — stops at the oneof and never sees
+// the fields behind it. The generator knows the implementors, so it writes them down.
+func (f *SrcFile) generateOneofVariants() string {
+	var entries []string
+	for _, className := range f.Structures {
+		si := f.Registry.Structs[className]
+		if si == nil {
+			continue
+		}
+		for _, fi := range si.Fields {
+			if fi.Kind != reflect.Interface {
+				continue
+			}
+			wrappers := f.findInterfaceImplementatorsByName(fi.TypeStr)
+			if len(wrappers) == 0 {
+				continue
+			}
+			var variants []string
+			for _, wrapper := range wrappers {
+				variants = append(variants, fmt.Sprintf("\t\tfunc() any { return &%s{} },", wrapper))
+			}
+			entries = append(entries, fmt.Sprintf("\t\"%s.%s\": {\n%s\n\t},",
+				className, fi.Name, strings.Join(variants, "\n")))
+		}
+	}
+
+	if len(entries) == 0 {
+		return oneofVariantsEmptyTemplate
+	}
+	return fmt.Sprintf(oneofVariantsTemplate, strings.Join(entries, "\n"))
 }
 
 func (f *SrcFile) GetUnmarshalFile() (string, error) {
@@ -183,7 +244,6 @@ var structureFileTemplate = `
 package {packageName}
 
 import (
-	"flag"
 	"bytes"
 	"fmt"
 	"github.com/golang/protobuf/proto"
@@ -206,23 +266,43 @@ var _ sync.Pool
 
 var DefaultFieldsRedefiner = &NoOpFieldRedefiner{}
 
-// FieldRedefiner is an interface that redefines a field's value.
+// RedefineResult tells the copy what a FieldRedefiner did with a field.
+//
+// A plain bool cannot express this: for an ordinary field "I wrote a replacement"
+// and "leave this out" have the same effect, but for a member of a oneof they do
+// not. Setting it means the copy has to wrap the new value back into the oneof,
+// while dropping it means leaving the oneof empty, and the copy cannot tell those
+// apart from a single bool.
+type RedefineResult uint8
+
+const (
+	// RedefineKeep means the redefiner did not touch dst, so the field is copied
+	// from src as usual.
+	RedefineKeep RedefineResult = iota
+	// RedefineSet means the redefiner wrote a replacement value into dst.
+	RedefineSet
+	// RedefineDrop means the field must be left at its zero value.
+	RedefineDrop
+)
+
+// FieldRedefiner redefines a field's value while a message is being copied.
 // Parameters:
-// - typ: A type string, for example "BidRequest_Device_UserAgent.Browsers".
-//        It encodes both the structure name and the field name.(see GetType)
-// - path: The path from the main object to the target object, e.g., "BidRequest.Device.Sua".
-// - field: The field name within the structure, e.g., "Browsers".
-// - src: Pointer to the source value.
-// - dst: Pointer to the destination value.
-// The Redefine method should return true if the redefinition was successful; if false, dst will simply be set to src.
+//   - typ: A type string, for example "BidRequest_Device_UserAgent.Browsers".
+//     It encodes both the structure name and the field name (see GetType).
+//   - path: The path from the main object to the target object, e.g., "BidRequest.Device.Sua".
+//   - field: The field name within the structure, e.g., "Browsers".
+//   - src: Pointer to the source value.
+//   - dst: Pointer to the destination value.
+//
+// Write to dst only when returning RedefineSet.
 type FieldRedefiner interface {
-	 Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) bool
+	Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult
 }
 
-type NoOpFieldRedefiner struct {}
+type NoOpFieldRedefiner struct{}
 
-func (m *NoOpFieldRedefiner) Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) bool {
-	return false
+func (m *NoOpFieldRedefiner) Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult {
+	return RedefineKeep
 }
 
 // FieldModifier defines in-place field modification operations
@@ -277,11 +357,26 @@ func filterStructpbStruct(s *structpb.Struct, modifier FieldModifier, basePath [
 	}
 }
 
-var capSliceBytePool = flag.Uint("capSliceBytePool", 1024, "Capacity of slice byte for pool")
+// capSliceBytePool is the initial capacity of the pooled path buffers.
+//
+// This used to be a flag.Uint registered at package level. A generated library must
+// not put flags in the global flag set: the value leaks into the command line of
+// every importing binary, and since every package generated by json-stream used the
+// same flag name, a binary importing two of them panicked at startup with
+// "flag redefined: capSliceBytePool". Callers that need a different size can set it
+// from their own configuration before serving.
+var capSliceBytePool uint = 1024
+
+// SetSliceBytePoolCapacity sets the initial capacity of the pooled path buffers. Call
+// it during start-up, before any copy or marshal operation; buffers already in the
+// pool keep their previous capacity.
+func SetSliceBytePoolCapacity(capacity uint) {
+	capSliceBytePool = capacity
+}
 
 var sliceBytePool = sync.Pool{
 	New: func() interface{} {
-		return make([]byte, 0, *capSliceBytePool)
+		return make([]byte, 0, capSliceBytePool)
 	},
 }
 
@@ -334,4 +429,21 @@ func (m *FieldsScanner) In(path string) bool {
 var getTypeMapMethodTemplate = `func GetType(path string) reflect.Type {
 	return fieldTypeMap[path]
 }
+`
+
+const oneofVariantsDoc = `// OneofVariants lists, for every message field that holds a oneof, the concrete
+// wrappers it can contain. The key is "Message.Field", e.g.
+// "BidRequest.DistributionchannelOneof".
+//
+// A oneof is an interface field, and its implementors cannot be enumerated at run
+// time because the interface is unexported. A walk over the schema therefore stops
+// at a oneof unless it fills the field first, which is what this table is for.
+`
+
+var oneofVariantsTemplate = oneofVariantsDoc + `var OneofVariants = map[string][]func() any{
+%s
+}
+`
+
+var oneofVariantsEmptyTemplate = oneofVariantsDoc + `var OneofVariants = map[string][]func() any{}
 `

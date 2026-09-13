@@ -1,33 +1,93 @@
-# Json-stream Marshaling and Unmarshaling Library
+# json-stream
 
-This library provides a fast and efficient solution for JSON marshaling and unmarshaling in Golang through code generation and `quicktemplate`. It is particularly effective for structures with a large number of fields, ensuring optimal performance and reduced overhead compared to traditional JSON encoding/decoding approaches.
+A code generator that turns protobuf-generated Go structs into JSON marshalling,
+unmarshalling and copying code with no reflection on the request path.
 
-## Features
-- **Code generation for high-performance JSON marshaling and unmarshaling.**
-- **Unmarshaling Features**:
-  - Automatic handling of interface fields, common in protobuf-generated structures (`oneof`).
-  - Custom `boolean` decoder that correctly interprets `true`, `false`, `1`, and `0`.
-  - Configuration for required fields via a JSON file.
-  - Configuration for fields to be treated as raw strings during unmarshaling.
-  - Support for `[]byte` fields treated as JSON strings (globally or per field via config).
-- **Marshaling Features**:
-  - Support for various field types, including integers, strings, booleans, floats, slices, maps, structs, and pointers.
-  - Custom handling for `structpb.Struct`.
-  - Generation of `CopyFrom` functions for structures with customizable field redefiners.
-  - Generation of `GetValueUnsafePointer` to retrieve a field's value via an unsafe pointer.
-  - `boolToInt` flag to automatically convert boolean types to integers during marshaling.
+## What it is
 
-## Getting Started
+`json-stream` is a **command-line tool**, not a library you call at run time. You
+point it at a `.pb.go` file and it writes out Go source specialised to those exact
+structs. Your service then imports the generated code; `json-stream` itself is not a
+dependency of your binary.
 
-### 1. Installation
-Install `json-stream` and `qtc` (the quicktemplate compiler):
+## Why it exists
+
+A service that receives a large JSON message, changes part of it and sends it on
+spends a surprising share of its CPU inside `encoding/json`. Reflection-based codecs
+walk the type graph on every single message, and for a schema the size of OpenRTB —
+hundreds of fields, deeply nested — that walk dominates. Generated code does the walk
+once, at build time.
+
+Two OpenRTB-specific shapes push this past "an optimisation" into "necessary":
+
+- **Booleans arrive as `0` and `1`.** `encoding/json` rejects
+  `{"secure":1}` for a `bool` field outright.
+- **`oneof` becomes a Go interface field.** `site` and `app` are members of one
+  oneof, and the standard library cannot map a JSON key onto an interface field at
+  all — it silently leaves it nil.
+
+So the generated decoder is not a faster path to the same result; it is the only path
+that produces the right result.
+
+Beyond serialisation, the generator emits a **copy with hooks**: a copy that consults
+a caller-supplied `FieldRedefiner` for every field, which can replace it, drop it, or
+leave it alone. That is what lets a service apply per-partner rewrite rules to a bid
+request without hand-writing a visitor for several hundred fields.
+
+## What it generates
+
+From `model.pb.go` it writes three files:
+
+| File | Contents |
+|---|---|
+| `model.pb.go.gen.go` | Copy, filter and field-addressing code; the field type map; `OneofVariants` |
+| `unmarshalling.gen.go` | A jsoniter extension that decodes oneofs and numeric booleans |
+| `model.pb.go.gen.qtpl` | A quicktemplate template for marshalling, which `qtc` compiles to `.gen.qtpl.go` |
+
+Output is **deterministic and gofmt-formatted**: the same input always produces the
+same bytes, so regenerating shows only real changes in the diff.
+
+### Generated API
+
+For every message:
+
+```go
+// Serialisation. MarshalJSON implements encoding/json.Marshaler, so json.Marshal and
+// anything embedding the message call it; it emits every field and cannot take a
+// mask. The other two take one — pass FieldsMasksZero to emit everything.
+func (dst *Msg) MarshalJSON() ([]byte, error)
+func (dst *Msg) MarshalJSONWithMask(mask FieldsMask) ([]byte, error)
+func (dst *Msg) WriteJSONTo(w io.Writer, mask FieldsMask)   // no intermediate buffer
+
+// Copying. Copy uses the no-op redefiner; CopyWithRedefiner consults yours.
+func (src *Msg) Copy() *Msg
+func (src *Msg) CopyWithRedefiner(redefiner FieldRedefiner) *Msg
+func (dst *Msg) CopyFrom(src *Msg)
+
+// In-place filtering, and addressing a field by path.
+func (obj *Msg) Filter(modifier FieldModifier)
+func (obj *Msg) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error)
+```
+
+Package level:
+
+```go
+func UnmarshalJson(data []byte, v interface{}) error
+func GetType(fieldKey string) reflect.Type   // "Msg.Field" -> the field's reflect.Type
+var OneofVariants map[string][]func() any    // the concrete wrappers each oneof can hold
+func SetSliceBytePoolCapacity(capacity uint) // initial size of the pooled path buffers
+```
+
+## Getting started
+
+### 1. Install
+
 ```bash
 go install github.com/Adtelligent/json-stream@latest
 go install github.com/valyala/quicktemplate/qtc@latest
 ```
 
-### 2. Code Generation
-Run the `json-stream` command, providing the source file, output directory, and any configuration files.
+### 2. Generate
 
 ```bash
 json-stream \
@@ -35,83 +95,109 @@ json-stream \
   -copyFunctionsFeature \
   -requiredFields=path/to/required_fields.json \
   -rawStringFields=path/to/raw_string_fields.json \
-  -bytesStringFields \
   path/to/your_struct_file.go \
   path/to/output/dir/
 ```
 
-To treat only specific `[]byte` fields as JSON strings, use a config file instead:
+### 3. Compile the template
 
-```bash
-json-stream \
-  -bytesStringFieldsConfig=path/to/bytes_fields.json \
-  path/to/your_struct_file.go \
-  path/to/output/dir/
-```
-
-**`bytes_fields.json`** format:
-```json
-{
-  "BidRequest": ["Id", "AdSlot"],
-  "BidResponse_SeatBid_Bid": ["ImpId"]
-}
-```
-
-This will generate `*.gen.go` and `*.gen.qtpl` files in the specified output directory.
-
-### 3. Compile Templates
-Compile the generated `.qtpl` files using `qtc`:
 ```bash
 qtc -dir=path/to/output/dir/
 ```
-This will produce the final `*.gen.qtpl.go` files required by your project.
+
+This produces the `*.gen.qtpl.go` your project actually compiles.
 
 ## Flags
-- `-boolToInt` (boolean): Enable the conversion of boolean types to integers (`1` or `0`) during **marshaling**.
-- `-copyFunctionsFeature` (boolean): Generate `CopyFrom` and `Filter` functions for structures.
-- `-requiredFields` (string): Path to a JSON file specifying required fields for **unmarshaling**.
-- `-rawStringFields` (string): Path to a JSON file specifying fields to be treated as raw strings during **marshaling**.
-- `-bytesStringFields` (boolean): Treat all `[]byte` fields in all structs as JSON strings during **marshaling** and **unmarshaling** (instead of base64).
-- `-bytesStringFieldsConfig` (string): Path to a JSON file specifying which `[]byte` fields per struct to treat as JSON strings. Format: `{"ClassName": ["Field1", "Field2"]}`.
 
+| Flag | Effect |
+|---|---|
+| `-boolToInt` | Marshal booleans as `1`/`0`, and accept both forms when unmarshalling |
+| `-copyFunctionsFeature` | Generate `Copy`, `CopyFrom`, `Filter` and `GetValueUnsafePointer` |
+| `-requiredFields=FILE` | Fields always emitted, even when unset |
+| `-rawStringFields=FILE` | String fields written **without escaping**. See the warning below |
+| `-bytesStringFields` | Treat every `[]byte` field as a JSON string rather than base64 |
+| `-bytesStringFieldsConfig=FILE` | The same, for named fields only |
 
-## Customizing Field Copying
-You can control which fields are copied by implementing the `FieldsRedefiner` interface. The default implementation is shown below:
+Config files are `{"MessageName": ["Field1", "Field2"]}`.
+
+> **`-rawStringFields` writes the value into the JSON with no escaping at all.** Use
+> it only where you can guarantee the value is already a valid JSON string body. A
+> field that merely *usually* holds JSON — an ad markup, say — will produce invalid
+> output the first time it contains a quote, and lets whoever supplied that value
+> inject arbitrary fields into your message.
+
+## Customising the copy
+
+`CopyWithRedefiner` calls your `FieldRedefiner` once per field. The result tells the
+copy what you did:
+
 ```go
-var DefaultFieldsRedefiner = &NoOpFieldRedefiner{}
+type RedefineResult uint8
+
+const (
+    RedefineKeep RedefineResult = iota // you did not touch dst; copy the field as usual
+    RedefineSet                        // you wrote a replacement into dst
+    RedefineDrop                       // leave the field at its zero value
+)
 
 type FieldRedefiner interface {
-Redefine(path string, src unsafe.Pointer, dst unsafe.Pointer) bool
-}
-
-type NoOpFieldRedefiner struct {}
-
-func (m *NoOpFieldRedefiner) Redefine(path string, src unsafe.Pointer, dst unsafe.Pointer) bool {
-return false
+    // typ   is the message-qualified field key, e.g. "BidRequest_Device.Ip" — the key
+    //       GetType is indexed by.
+    // path  is the path walked so far, e.g. "BidRequest.Device", and field is the
+    //       field name; together they address this field within the tree.
+    // src   points at the source value, dst at the destination.
+    Redefine(typ string, path, field []byte, src, dst unsafe.Pointer) RedefineResult
 }
 ```
 
-## Supported Field Types
-The library supports JSON marshaling for the following field types:
-- **Integers**: `int`, `int8`, `int16`, `int32`, `int64`, `uint`, `uint8`, `uint16`, `uint32`, `uint64`
-- **Strings**
-- **Booleans**
-- **Floats**: `float32`, `float64`
-- **Slices and arrays**
-- **Maps**
-- **Structs**
-- **Pointers**
+Write to `dst` only when returning `RedefineSet`.
 
-Additional handling for `structpb.Struct` is included.
+Three results rather than a bool because for a member of a oneof, "I replaced it" and
+"leave it out" are different outcomes: the first has to wrap the new value back into
+the oneof, the second has to leave the oneof empty. A bool cannot say which.
+
+Note that `typ` names the *message type*, so two paths through the same message share
+it — `BidRequest_Geo.Country` is both the device's and the user's country. When a
+redefiner has to tell them apart, key on `path`+`field`, not on `typ`.
+
+## Oneof support
+
+A protobuf oneof becomes an interface field, which needs help in three places, all of
+which the generator emits:
+
+- Its members get their own entries in the field type map, under the type of the
+  wrapper's inner field, so a redefiner can address `BidRequest.Site` directly.
+- The copy hands the redefiner the inner field of a fresh wrapper, not the interface,
+  so writing to `dst` is type-safe.
+- `OneofVariants` lists the concrete wrappers each oneof can hold, because the
+  implementors of an unexported interface cannot be enumerated at run time. Anything
+  walking the schema — building a field dictionary, indexing paths — needs it, or it
+  stops at the oneof and never sees what is behind it.
+
+## Supported field types
+
+Integers (`int` through `uint64`), strings, booleans, `float32`/`float64`, slices,
+maps, structs, pointers, and `structpb.Struct`.
+
+## Development
+
+```bash
+go test ./...                # run the golden tests
+go test ./gen -update        # regenerate the golden files after an intended change
+```
+
+`gen/testdata/input.go.txt` is a small fixture covering every field shape the
+generator treats differently; the goldens next to it are its expected output. After
+changing a template, run with `-update` and **read the diff** — that diff is the
+review.
 
 ## Benchmarks
 
-### Marshaling
-The benchmark was conducted using a data structure based on the [OpenRTB protocol](https://developers.google.com/authorized-buyers/rtb/downloads/openrtb-proto) from Google.
+Measured against a struct from the
+[OpenRTB protocol](https://developers.google.com/authorized-buyers/rtb/downloads/openrtb-proto).
+
 ![benchmark.png](benchmarks/benchmark.png)
 
 ## Contributing
-Contributions are welcome! Feel free to open issues or submit pull requests.
 
----
-For more details, check out the source code or contact the maintainer.
+Issues and pull requests welcome.

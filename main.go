@@ -2,6 +2,8 @@ package main
 
 import (
 	"flag"
+	"fmt"
+	"go/format"
 	"log"
 	"os"
 	"path/filepath"
@@ -47,8 +49,7 @@ func main() {
 	}
 
 	dstFileName := dstPath + info.Name() + ".gen.go"
-	err = os.WriteFile(dstFileName, []byte(structuresFile), os.ModePerm)
-	if err != nil {
+	if err := writeGoFile(dstFileName, structuresFile); err != nil {
 		log.Fatalf("failed to write generated go file. err: %s", err)
 	}
 
@@ -58,8 +59,7 @@ func main() {
 	}
 
 	unmarshallingDstFileName := dstPath + "unmarshalling.gen.go"
-	err = os.WriteFile(unmarshallingDstFileName, []byte(unmarshallingFile), os.ModePerm)
-	if err != nil {
+	if err := writeGoFile(unmarshallingDstFileName, unmarshallingFile); err != nil {
 		log.Fatalf("failed to write generated go file. err: %s", err)
 	}
 
@@ -72,6 +72,27 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to write generated qtpl file. err: %s", err)
 	}
+}
+
+// writeGoFile formats the generated source before writing it.
+//
+// Templates cannot be relied on to produce tidy output, and unformatted generated
+// code is more than an aesthetic problem: it shows up as noise in every review, and
+// any tooling that patches the output has to match against whatever spacing the
+// templates happened to emit. Running the result through go/format also catches a
+// template that produces code which does not parse, at generation time rather than
+// at build time.
+func writeGoFile(path, content string) error {
+	formatted, err := format.Source([]byte(content))
+	if err != nil {
+		// Write the unformatted source anyway: the compiler error on the raw file is
+		// far easier to act on than a parse error with no file to look at.
+		if writeErr := os.WriteFile(path, []byte(content), os.ModePerm); writeErr != nil {
+			return fmt.Errorf("generated code does not parse (%w) and writing it failed: %w", err, writeErr)
+		}
+		return fmt.Errorf("generated code does not parse, wrote it unformatted to %s: %w", path, err)
+	}
+	return os.WriteFile(path, formatted, os.ModePerm)
 }
 
 func readCombinedContent(path string) ([]byte, os.FileInfo, error) {

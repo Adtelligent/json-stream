@@ -102,7 +102,13 @@ func (f *SrcFile) getUnmarshalFile() (string, error) {
 		}
 	}
 
-	buf.WriteString(extensionMethodsTemplate)
+	createDecoder := createDecoderNoop
+	if *boolToInt {
+		createDecoder = createDecoderBool
+	}
+	buf.WriteString(strings.Replace(extensionMethodsTemplate, "{createDecoder}", createDecoder, 1))
+	buf.WriteString(extensionMethodsTemplateTail)
+
 	if *boolToInt {
 		buf.WriteString(boolDecoderMethodTemplate)
 	}
@@ -123,29 +129,49 @@ import (
 	"github.com/modern-go/reflect2"
 )
 
-var json = jsoniter.ConfigCompatibleWithStandardLibrary
+// jsonAPI is this package's own frozen jsoniter config. It must not be
+// jsoniter.ConfigCompatibleWithStandardLibrary: that is a process-wide singleton, so
+// registering our extension on it would change JSON decoding for every other
+// package in the binary that uses the same config.
+var jsonAPI = jsoniter.Config{
+	EscapeHTML:             true,
+	SortMapKeys:            true,
+	ValidateJsonRawMessage: true,
+}.Froze()
 
 {customCode}
 `
 var customCodeTemplate = `func init() {
-	json.RegisterExtension(&customExtension{})
+	jsonAPI.RegisterExtension(&customExtension{})
 }
 
 func UnmarshalJson(data []byte, v interface{}) error {
-	return json.Unmarshal(data, v)
+	return jsonAPI.Unmarshal(data, v)
 }
 `
 
 var boolDecoderCodeTemplate = `type customBoolDecoder struct{}
-
-func init() {
-	jsoniter.RegisterTypeDecoder("bool", &customBoolDecoder{})
-}
 `
 var extensionMethodsTemplate = `func (ext *customExtension) CreateMapKeyDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
 func (ext *customExtension) CreateMapKeyEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
-func (ext *customExtension) CreateDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
-func (ext *customExtension) CreateEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+{createDecoder}
+func (ext *customExtension) CreateEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }`
+
+// createDecoderNoop is used when -boolToInt is off and nothing needs a custom decoder.
+var createDecoderNoop = `func (ext *customExtension) CreateDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }`
+
+// createDecoderBool registers the numeric-bool decoder on this package's own config.
+// It used to be jsoniter.RegisterTypeDecoder("bool", ...), which writes to a
+// process-wide registry and therefore changed how every other package in the binary
+// decoded booleans.
+var createDecoderBool = `func (ext *customExtension) CreateDecoder(typ reflect2.Type) jsoniter.ValDecoder {
+	if typ.Kind() == reflect.Bool {
+		return &customBoolDecoder{}
+	}
+	return nil
+}`
+
+var extensionMethodsTemplateTail = `
 func (ext *customExtension) DecorateDecoder(typ reflect2.Type, decoder jsoniter.ValDecoder) jsoniter.ValDecoder {
 	return decoder
 }

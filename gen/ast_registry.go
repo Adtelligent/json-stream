@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -144,6 +145,11 @@ func BuildRegistryFromAST(src []byte) (*Registry, error) {
 			}
 		}
 		if len(impls) > 0 {
+			// receiverMethods is a map, so the implementors come out in a random
+			// order. They decide the order of the oneof branches in the generated
+			// copy and of the entries in OneofVariants, both of which must be stable
+			// across runs.
+			sort.Strings(impls)
 			reg.Implementors[ifaceType] = impls
 		}
 	}

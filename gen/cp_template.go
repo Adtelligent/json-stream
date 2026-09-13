@@ -74,9 +74,18 @@ func (f *SrcFile) getCopyFromImplementation(structureName string, si *StructInfo
 						nilCheck = fmt.Sprintf(" && v%d.%s != nil", i, innerField.Name)
 					}
 
+					// The redefiner is handed a destination of the same type as the
+					// source — the wrapper's inner field, not the oneof interface —
+					// so writing to it is type-safe. The new wrapper is only attached
+					// when the redefiner says it wrote something; on RedefineDrop the
+					// oneof is left empty.
 					interfaceCodeBuffer.WriteString(fmt.Sprintf(`if v%[1]d, ok := src.%[2]s.(*%[3]s); ok%[6]s {
-			if !redefiner.Redefine("%[5]s.%[4]s", wildcardPath, []byte("%[4]s"), unsafe.Pointer(&v%[1]d.%[4]s), unsafe.Pointer(&dst.%[2]s)) {
+			w%[1]d := &%[3]s{}
+			switch redefiner.Redefine("%[5]s.%[4]s", wildcardPath, []byte("%[4]s"), unsafe.Pointer(&v%[1]d.%[4]s), unsafe.Pointer(&w%[1]d.%[4]s)) {
+			case RedefineKeep:
 				dst.%[2]s = v%[1]d.copy(redefiner, append(wildcardPath, []byte(".%[4]s")...))
+			case RedefineSet:
+				dst.%[2]s = w%[1]d
 			}
 		} else `, i, field.Name, v, innerField.Name, structureName, nilCheck))
 				} else {
@@ -107,7 +116,9 @@ func (f *SrcFile) getCopyFromImplementation(structureName string, si *StructInfo
 
 func wrapCpTemplateWithRedefiner(className string, template string, fieldName string) string {
 	indentedTemplate := indentLines(template, "\t")
-	return fmt.Sprintf("\tif !redefiner.Redefine(\"%[2]s.%[1]s\", wildcardPath, []byte(\"%[1]s\"), unsafe.Pointer(&src.%[1]s), unsafe.Pointer(&dst.%[1]s)) {\n%[3]s\t}\n", fieldName, className, indentedTemplate)
+	// RedefineSet and RedefineDrop both mean "do not copy": dst starts out zeroed, and
+	// a redefiner that returned RedefineSet has already written its replacement.
+	return fmt.Sprintf("\tif redefiner.Redefine(\"%[2]s.%[1]s\", wildcardPath, []byte(\"%[1]s\"), unsafe.Pointer(&src.%[1]s), unsafe.Pointer(&dst.%[1]s)) == RedefineKeep {\n%[3]s\t}\n", fieldName, className, indentedTemplate)
 }
 
 func indentLines(s, prefix string) string {
@@ -404,8 +415,10 @@ func Acquire{className}() *{className}  {
 var getUnsafePointerTemplate = `
 func (obj *{className}) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
 	parts := bytes.Split(pathToField, []byte("."))
-	if len(parts) == 0 {
-		return nil, nil, fmt.Errorf("empty path")
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
 	if !bytes.Equal(parts[0], []byte("{className}")) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
@@ -580,17 +593,29 @@ var mapIntGetValueTemplate = `		if len(parts) < 3 {
 		}
 		return unsafe.Pointer(&value), GetType("{className}.%[1]s"), nil`
 
+// marshalJsonTemplate emits the three ways to serialise a message.
+//
+// MarshalJSON is fixed by encoding/json.Marshaler — no parameters, all fields — so it
+// is what json.Marshal and anything embedding this message will call. The masked
+// variant therefore needs a different name, and differing from MarshalJSON only by
+// the case of "JSON" made the two far too easy to confuse; hence MarshalJSONWithMask.
 var marshalJsonTemplate = `
-func (dst *{className}) MarshalJson(mask FieldsMask) ([]byte, error) {
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *{className}) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
 	var bb  bytes.Buffer
 	write{qtcName}(&bb, dst, mask)
 	return bb.Bytes(), nil
 }
 
-func (dst *{className}) WriteJsonTo(w io.Writer, mask FieldsMask)  {
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *{className}) WriteJSONTo(w io.Writer, mask FieldsMask)  {
 	write{qtcName}(w, dst, mask)
 }
 
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
 func (dst *{className}) MarshalJSON() ([]byte, error) {
 	var bb  bytes.Buffer
 	write{qtcName}(&bb, dst, FieldsMasksZero)
