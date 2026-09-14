@@ -1,1 +1,14 @@
-.idea
+# IDE
+/.idea/
+/.vscode/
+*.iml
+
+# Go build, test and profiling output. `go test -memprofile` leaves a compiled test
+# binary next to the package, which is large and easy to commit by accident.
+*.test
+*.out
+*.prof
+/vendor/
+
+# Scratch output directory used by the Makefile targets
+/test/
