@@ -351,12 +351,16 @@ var mapIntCopyTemplateForPointer = `	if len(src.%[1]s) == 0 {
 	}
 `
 
-var sliceOfPointerCopyTemplate = `	dst.%[1]s = dst.%[1]s[:0]
-	for _, d := range src.%[1]s {
-		if d == nil {
-			dst.%[1]s = append(dst.%[1]s, nil)
-		} else {
-			dst.%[1]s = append(dst.%[1]s, d.copy(redefiner, append(wildcardPath, []byte(".%[1]s")...)))
+var sliceOfPointerCopyTemplate = `	if shareSubtree(redefiner, wildcardPath, []byte("%[1]s")) {
+		dst.%[1]s = src.%[1]s
+	} else {
+		dst.%[1]s = dst.%[1]s[:0]
+		for _, d := range src.%[1]s {
+			if d == nil {
+				dst.%[1]s = append(dst.%[1]s, nil)
+			} else {
+				dst.%[1]s = append(dst.%[1]s, d.copy(redefiner, append(wildcardPath, []byte(".%[1]s")...)))
+			}
 		}
 	}
 `
@@ -368,6 +372,8 @@ var structpbCopyTemplate = `	if src.%[1]s == nil {
 `
 var pointerCopyTemplate = `	if src.%[1]s == nil {
 		dst.%[1]s = nil
+	} else if shareSubtree(redefiner, wildcardPath, []byte("%[1]s")) {
+		dst.%[1]s = src.%[1]s
 	} else {
 		dst.%[1]s = src.%[1]s.copy(redefiner, append(wildcardPath, []byte(".%[1]s")...))
 	}

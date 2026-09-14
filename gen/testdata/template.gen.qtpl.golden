@@ -19,7 +19,7 @@
 			{% elseif v1, ok := d.ChannelOneof.(*Order_Shop); ok %}
 				{%= order_ShopJSON(v1, mask) %}
 			{% else %}
-				{%code log.Fatalf("unknown interface implementator for field d.ChannelOneof. Value: %+v", d.ChannelOneof) %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.ChannelOneof, omitting it. Value: %+v", d.ChannelOneof) %}
 			{% endif %}
 			{% code comma = true %}
 		{% endif %}

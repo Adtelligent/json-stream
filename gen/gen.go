@@ -327,14 +327,15 @@ package {packageName}
 import (
 	"bytes"
 	"fmt"
-	"github.com/golang/protobuf/proto"
-	structpb "github.com/golang/protobuf/ptypes/struct"
 	"io"
 	"log"
 	"reflect"
 	"strconv"
 	"sync"
 	"unsafe"
+
+	"github.com/golang/protobuf/proto"
+	structpb "github.com/golang/protobuf/ptypes/struct"
 )
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -385,6 +386,35 @@ type FieldRedefiner interface {
 	Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult
 }
 
+// SubtreeSharer lets a copy skip whole subtrees the redefiner will not touch.
+//
+// A FieldRedefiner is asked about one field at a time, so the copy has no way to
+// know that nothing under BidRequest.Device will be redefined and clones the entire
+// subtree to find out. A redefiner driven by a set of rules does know, and answering
+// here lets the copy share those subtrees with the source instead: for a rule set
+// that only rewrites imp.bidfloor, that is the difference between cloning the whole
+// request and cloning three impressions.
+//
+// Implementing it is optional; a redefiner that does not is treated as touching
+// everything, which is what Copy and CopyFrom rely on to stay deep copies.
+//
+// Shared subtrees alias the source. A copy produced this way must be treated as
+// read-only below the fields the rules touch — mutating it changes the original and
+// every other copy taken from it.
+type SubtreeSharer interface {
+	// SubtreeTouched reports whether any field at or below path+field may be
+	// redefined. It must be conservative: returning true always is correct, and
+	// returning false for a subtree that is then redefined silently corrupts the
+	// source.
+	SubtreeTouched(path, field []byte) bool
+}
+
+// shareSubtree reports whether the copy may alias this subtree instead of cloning it.
+func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
+	sharer, ok := redefiner.(SubtreeSharer)
+	return ok && !sharer.SubtreeTouched(path, field)
+}
+
 type NoOpFieldRedefiner struct{}
 
 func (m *NoOpFieldRedefiner) Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult {
@@ -407,8 +437,16 @@ func ZeroValue(ptr unsafe.Pointer, typ reflect.Type) {
 		return
 	}
 	switch typ.Kind() {
-	case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map:
+	case reflect.Ptr, reflect.Map:
+		// One word each, so clearing the pointer is the whole value.
 		*(*unsafe.Pointer)(ptr) = nil
+	case reflect.Slice, reflect.Interface, reflect.Struct:
+		// These are several words wide. A slice is data, len and cap; clearing only
+		// the data pointer left a slice that reported its old length over nil
+		// memory, so reading it crashed. An interface is a type word and a data
+		// word. Let reflect write the whole zero value rather than guess at the
+		// layout.
+		reflect.NewAt(typ, ptr).Elem().SetZero()
 	case reflect.String:
 		*(*string)(ptr) = ""
 	case reflect.Bool:
@@ -419,9 +457,6 @@ func ZeroValue(ptr unsafe.Pointer, typ reflect.Type) {
 		*(*int64)(ptr) = 0
 	case reflect.Float64:
 		*(*float64)(ptr) = 0
-	case reflect.Struct:
-		zero := reflect.Zero(typ).Interface()
-		reflect.NewAt(typ, ptr).Elem().Set(reflect.ValueOf(zero))
 	}
 }
 

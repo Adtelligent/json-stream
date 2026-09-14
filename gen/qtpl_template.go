@@ -419,7 +419,12 @@ func generateInnerFieldTemplate(fi FieldInfo, fieldName string, f *SrcFile, clas
 		}
 
 		bb.WriteString(" %}\n")
-		bb.WriteString(fmt.Sprintf("				{%%code log.Fatalf(\"unknown interface implementator for field %[1]s. Value: %%+v\", %[1]s) %%}\n", fieldName))
+		// A oneof holding a variant this template does not know about means the
+		// generated code is out of date with the schema. That is worth reporting, but
+		// it is one field of one message: log it and emit nothing, the way the copy
+		// already does. Calling log.Fatalf here killed the process in the middle of
+		// serialising a response.
+		bb.WriteString(fmt.Sprintf("				{%%code log.Printf(\"openrtb: unknown implementor for oneof field %[1]s, omitting it. Value: %%+v\", %[1]s) %%}\n", fieldName))
 		bb.WriteString("			{% endif %}")
 
 		return bb.String(), nil
