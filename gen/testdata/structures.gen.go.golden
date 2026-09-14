@@ -105,7 +105,7 @@ func filterStructpbStruct(s *structpb.Struct, modifier FieldModifier, basePath [
 		// Recursive filtering for nested structs
 		if val := s.Fields[key]; val != nil {
 			if nested := val.GetStructValue(); nested != nil {
-				nestedPath := append(basePath, []byte(".")...)
+				nestedPath := append(basePath, byteLitDot...)
 				nestedPath = append(nestedPath, keyBytes...)
 				filterStructpbStruct(nested, modifier, nestedPath)
 			}
@@ -233,17 +233,17 @@ func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
 	if src.ChannelOneof != nil {
 		if v0, ok := src.ChannelOneof.(*Order_Kiosk); ok {
 			w0 := &Order_Kiosk{}
-			switch redefiner.Redefine("Order.Kiosk", wildcardPath, []byte("Kiosk"), unsafe.Pointer(&v0.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
+			switch redefiner.Redefine("Order.Kiosk", wildcardPath, byteLitKiosk, unsafe.Pointer(&v0.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
 			case RedefineKeep:
-				dst.ChannelOneof = v0.copy(redefiner, append(wildcardPath, []byte(".Kiosk")...))
+				dst.ChannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotKiosk...))
 			case RedefineSet:
 				dst.ChannelOneof = w0
 			}
 		} else if v1, ok := src.ChannelOneof.(*Order_Shop); ok && v1.Shop != nil {
 			w1 := &Order_Shop{}
-			switch redefiner.Redefine("Order.Shop", wildcardPath, []byte("Shop"), unsafe.Pointer(&v1.Shop), unsafe.Pointer(&w1.Shop)) {
+			switch redefiner.Redefine("Order.Shop", wildcardPath, byteLitShop, unsafe.Pointer(&v1.Shop), unsafe.Pointer(&w1.Shop)) {
 			case RedefineKeep:
-				dst.ChannelOneof = v1.copy(redefiner, append(wildcardPath, []byte(".Shop")...))
+				dst.ChannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotShop...))
 			case RedefineSet:
 				dst.ChannelOneof = w1
 			}
@@ -251,38 +251,38 @@ func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
 			log.Printf("unknown ChannelOneof %v", dst.ChannelOneof)
 		}
 	}
-	if redefiner.Redefine("Order.Id", wildcardPath, []byte("Id"), unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+	if redefiner.Redefine("Order.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
 		dst.Id = src.Id
 	}
-	if redefiner.Redefine("Order.Total", wildcardPath, []byte("Total"), unsafe.Pointer(&src.Total), unsafe.Pointer(&dst.Total)) == RedefineKeep {
+	if redefiner.Redefine("Order.Total", wildcardPath, byteLitTotal, unsafe.Pointer(&src.Total), unsafe.Pointer(&dst.Total)) == RedefineKeep {
 		dst.Total = src.Total
 	}
-	if redefiner.Redefine("Order.Quantity", wildcardPath, []byte("Quantity"), unsafe.Pointer(&src.Quantity), unsafe.Pointer(&dst.Quantity)) == RedefineKeep {
+	if redefiner.Redefine("Order.Quantity", wildcardPath, byteLitQuantity, unsafe.Pointer(&src.Quantity), unsafe.Pointer(&dst.Quantity)) == RedefineKeep {
 		dst.Quantity = src.Quantity
 	}
-	if redefiner.Redefine("Order.Paid", wildcardPath, []byte("Paid"), unsafe.Pointer(&src.Paid), unsafe.Pointer(&dst.Paid)) == RedefineKeep {
+	if redefiner.Redefine("Order.Paid", wildcardPath, byteLitPaid, unsafe.Pointer(&src.Paid), unsafe.Pointer(&dst.Paid)) == RedefineKeep {
 		dst.Paid = src.Paid
 	}
-	if redefiner.Redefine("Order.Status", wildcardPath, []byte("Status"), unsafe.Pointer(&src.Status), unsafe.Pointer(&dst.Status)) == RedefineKeep {
+	if redefiner.Redefine("Order.Status", wildcardPath, byteLitStatus, unsafe.Pointer(&src.Status), unsafe.Pointer(&dst.Status)) == RedefineKeep {
 		dst.Status = src.Status
 	}
-	if redefiner.Redefine("Order.Tags", wildcardPath, []byte("Tags"), unsafe.Pointer(&src.Tags), unsafe.Pointer(&dst.Tags)) == RedefineKeep {
+	if redefiner.Redefine("Order.Tags", wildcardPath, byteLitTags, unsafe.Pointer(&src.Tags), unsafe.Pointer(&dst.Tags)) == RedefineKeep {
 		dst.Tags = append(dst.Tags[:0], src.Tags...)
 	}
-	if redefiner.Redefine("Order.Codes", wildcardPath, []byte("Codes"), unsafe.Pointer(&src.Codes), unsafe.Pointer(&dst.Codes)) == RedefineKeep {
+	if redefiner.Redefine("Order.Codes", wildcardPath, byteLitCodes, unsafe.Pointer(&src.Codes), unsafe.Pointer(&dst.Codes)) == RedefineKeep {
 		dst.Codes = append(dst.Codes[:0], src.Codes...)
 	}
-	if redefiner.Redefine("Order.Items", wildcardPath, []byte("Items"), unsafe.Pointer(&src.Items), unsafe.Pointer(&dst.Items)) == RedefineKeep {
+	if redefiner.Redefine("Order.Items", wildcardPath, byteLitItems, unsafe.Pointer(&src.Items), unsafe.Pointer(&dst.Items)) == RedefineKeep {
 		dst.Items = dst.Items[:0]
 		for _, d := range src.Items {
 			if d == nil {
 				dst.Items = append(dst.Items, nil)
 			} else {
-				dst.Items = append(dst.Items, d.copy(redefiner, append(wildcardPath, []byte(".Items")...)))
+				dst.Items = append(dst.Items, d.copy(redefiner, append(wildcardPath, byteLitDotItems...)))
 			}
 		}
 	}
-	if redefiner.Redefine("Order.Labels", wildcardPath, []byte("Labels"), unsafe.Pointer(&src.Labels), unsafe.Pointer(&dst.Labels)) == RedefineKeep {
+	if redefiner.Redefine("Order.Labels", wildcardPath, byteLitLabels, unsafe.Pointer(&src.Labels), unsafe.Pointer(&dst.Labels)) == RedefineKeep {
 		if len(src.Labels) == 0 {
 			if len(dst.Labels) != 0 {
 				dst.Labels = make(map[int32]int32, len(dst.Labels))
@@ -295,14 +295,14 @@ func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
 			}
 		}
 	}
-	if redefiner.Redefine("Order.Customer", wildcardPath, []byte("Customer"), unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) == RedefineKeep {
+	if redefiner.Redefine("Order.Customer", wildcardPath, byteLitCustomer, unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) == RedefineKeep {
 		if src.Customer == nil {
 			dst.Customer = nil
 		} else {
-			dst.Customer = src.Customer.copy(redefiner, append(wildcardPath, []byte(".Customer")...))
+			dst.Customer = src.Customer.copy(redefiner, append(wildcardPath, byteLitDotCustomer...))
 		}
 	}
-	if redefiner.Redefine("Order.Ext", wildcardPath, []byte("Ext"), unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
+	if redefiner.Redefine("Order.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
 		if src.Ext == nil {
 			dst.Ext = nil
 		} else {
@@ -318,7 +318,7 @@ func (src *Order) Copy() *Order {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder...))
 }
 
 func (dst *Order) CopyFrom(src *Order) {
@@ -326,23 +326,23 @@ func (dst *Order) CopyFrom(src *Order) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order")...)
+	wildcardPath := append(initPath, byteLitOrder...)
 	redefiner := DefaultFieldsRedefiner
 
 	if src.ChannelOneof != nil {
 		if v0, ok := src.ChannelOneof.(*Order_Kiosk); ok {
 			w0 := &Order_Kiosk{}
-			switch redefiner.Redefine("Order.Kiosk", wildcardPath, []byte("Kiosk"), unsafe.Pointer(&v0.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
+			switch redefiner.Redefine("Order.Kiosk", wildcardPath, byteLitKiosk, unsafe.Pointer(&v0.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
 			case RedefineKeep:
-				dst.ChannelOneof = v0.copy(redefiner, append(wildcardPath, []byte(".Kiosk")...))
+				dst.ChannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotKiosk...))
 			case RedefineSet:
 				dst.ChannelOneof = w0
 			}
 		} else if v1, ok := src.ChannelOneof.(*Order_Shop); ok && v1.Shop != nil {
 			w1 := &Order_Shop{}
-			switch redefiner.Redefine("Order.Shop", wildcardPath, []byte("Shop"), unsafe.Pointer(&v1.Shop), unsafe.Pointer(&w1.Shop)) {
+			switch redefiner.Redefine("Order.Shop", wildcardPath, byteLitShop, unsafe.Pointer(&v1.Shop), unsafe.Pointer(&w1.Shop)) {
 			case RedefineKeep:
-				dst.ChannelOneof = v1.copy(redefiner, append(wildcardPath, []byte(".Shop")...))
+				dst.ChannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotShop...))
 			case RedefineSet:
 				dst.ChannelOneof = w1
 			}
@@ -350,38 +350,38 @@ func (dst *Order) CopyFrom(src *Order) {
 			log.Printf("unknown ChannelOneof %v", dst.ChannelOneof)
 		}
 	}
-	if redefiner.Redefine("Order.Id", wildcardPath, []byte("Id"), unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+	if redefiner.Redefine("Order.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
 		dst.Id = src.Id
 	}
-	if redefiner.Redefine("Order.Total", wildcardPath, []byte("Total"), unsafe.Pointer(&src.Total), unsafe.Pointer(&dst.Total)) == RedefineKeep {
+	if redefiner.Redefine("Order.Total", wildcardPath, byteLitTotal, unsafe.Pointer(&src.Total), unsafe.Pointer(&dst.Total)) == RedefineKeep {
 		dst.Total = src.Total
 	}
-	if redefiner.Redefine("Order.Quantity", wildcardPath, []byte("Quantity"), unsafe.Pointer(&src.Quantity), unsafe.Pointer(&dst.Quantity)) == RedefineKeep {
+	if redefiner.Redefine("Order.Quantity", wildcardPath, byteLitQuantity, unsafe.Pointer(&src.Quantity), unsafe.Pointer(&dst.Quantity)) == RedefineKeep {
 		dst.Quantity = src.Quantity
 	}
-	if redefiner.Redefine("Order.Paid", wildcardPath, []byte("Paid"), unsafe.Pointer(&src.Paid), unsafe.Pointer(&dst.Paid)) == RedefineKeep {
+	if redefiner.Redefine("Order.Paid", wildcardPath, byteLitPaid, unsafe.Pointer(&src.Paid), unsafe.Pointer(&dst.Paid)) == RedefineKeep {
 		dst.Paid = src.Paid
 	}
-	if redefiner.Redefine("Order.Status", wildcardPath, []byte("Status"), unsafe.Pointer(&src.Status), unsafe.Pointer(&dst.Status)) == RedefineKeep {
+	if redefiner.Redefine("Order.Status", wildcardPath, byteLitStatus, unsafe.Pointer(&src.Status), unsafe.Pointer(&dst.Status)) == RedefineKeep {
 		dst.Status = src.Status
 	}
-	if redefiner.Redefine("Order.Tags", wildcardPath, []byte("Tags"), unsafe.Pointer(&src.Tags), unsafe.Pointer(&dst.Tags)) == RedefineKeep {
+	if redefiner.Redefine("Order.Tags", wildcardPath, byteLitTags, unsafe.Pointer(&src.Tags), unsafe.Pointer(&dst.Tags)) == RedefineKeep {
 		dst.Tags = append(dst.Tags[:0], src.Tags...)
 	}
-	if redefiner.Redefine("Order.Codes", wildcardPath, []byte("Codes"), unsafe.Pointer(&src.Codes), unsafe.Pointer(&dst.Codes)) == RedefineKeep {
+	if redefiner.Redefine("Order.Codes", wildcardPath, byteLitCodes, unsafe.Pointer(&src.Codes), unsafe.Pointer(&dst.Codes)) == RedefineKeep {
 		dst.Codes = append(dst.Codes[:0], src.Codes...)
 	}
-	if redefiner.Redefine("Order.Items", wildcardPath, []byte("Items"), unsafe.Pointer(&src.Items), unsafe.Pointer(&dst.Items)) == RedefineKeep {
+	if redefiner.Redefine("Order.Items", wildcardPath, byteLitItems, unsafe.Pointer(&src.Items), unsafe.Pointer(&dst.Items)) == RedefineKeep {
 		dst.Items = dst.Items[:0]
 		for _, d := range src.Items {
 			if d == nil {
 				dst.Items = append(dst.Items, nil)
 			} else {
-				dst.Items = append(dst.Items, d.copy(redefiner, append(wildcardPath, []byte(".Items")...)))
+				dst.Items = append(dst.Items, d.copy(redefiner, append(wildcardPath, byteLitDotItems...)))
 			}
 		}
 	}
-	if redefiner.Redefine("Order.Labels", wildcardPath, []byte("Labels"), unsafe.Pointer(&src.Labels), unsafe.Pointer(&dst.Labels)) == RedefineKeep {
+	if redefiner.Redefine("Order.Labels", wildcardPath, byteLitLabels, unsafe.Pointer(&src.Labels), unsafe.Pointer(&dst.Labels)) == RedefineKeep {
 		if len(src.Labels) == 0 {
 			if len(dst.Labels) != 0 {
 				dst.Labels = make(map[int32]int32, len(dst.Labels))
@@ -394,14 +394,14 @@ func (dst *Order) CopyFrom(src *Order) {
 			}
 		}
 	}
-	if redefiner.Redefine("Order.Customer", wildcardPath, []byte("Customer"), unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) == RedefineKeep {
+	if redefiner.Redefine("Order.Customer", wildcardPath, byteLitCustomer, unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) == RedefineKeep {
 		if src.Customer == nil {
 			dst.Customer = nil
 		} else {
-			dst.Customer = src.Customer.copy(redefiner, append(wildcardPath, []byte(".Customer")...))
+			dst.Customer = src.Customer.copy(redefiner, append(wildcardPath, byteLitDotCustomer...))
 		}
 	}
-	if redefiner.Redefine("Order.Ext", wildcardPath, []byte("Ext"), unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
+	if redefiner.Redefine("Order.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
 		if src.Ext == nil {
 			dst.Ext = nil
 		} else {
@@ -415,7 +415,7 @@ func (src *Order) CopyWithRedefiner(redefiner FieldRedefiner) *Order {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder...))
 }
 
 func AcquireOrder() *Order {
@@ -423,70 +423,70 @@ func AcquireOrder() *Order {
 }
 
 func (obj *Order) filter(modifier FieldModifier, path []byte) {
-	if modifier.Keep(path, []byte("ChannelOneof")) {
+	if modifier.Keep(path, byteLitChannelOneof) {
 		// ChannelOneof - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.ChannelOneof), GetType("Order.ChannelOneof"))
 	}
-	if modifier.Keep(path, []byte("Id")) {
+	if modifier.Keep(path, byteLitId) {
 		// Id - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Order.Id"))
 	}
-	if modifier.Keep(path, []byte("Total")) {
+	if modifier.Keep(path, byteLitTotal) {
 		// Total - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Total), GetType("Order.Total"))
 	}
-	if modifier.Keep(path, []byte("Quantity")) {
+	if modifier.Keep(path, byteLitQuantity) {
 		// Quantity - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Quantity), GetType("Order.Quantity"))
 	}
-	if modifier.Keep(path, []byte("Paid")) {
+	if modifier.Keep(path, byteLitPaid) {
 		// Paid - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Paid), GetType("Order.Paid"))
 	}
-	if modifier.Keep(path, []byte("Status")) {
+	if modifier.Keep(path, byteLitStatus) {
 		// Status - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Status), GetType("Order.Status"))
 	}
-	if modifier.Keep(path, []byte("Tags")) {
+	if modifier.Keep(path, byteLitTags) {
 		// Tags - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Tags), GetType("Order.Tags"))
 	}
-	if modifier.Keep(path, []byte("Codes")) {
+	if modifier.Keep(path, byteLitCodes) {
 		// Codes - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Codes), GetType("Order.Codes"))
 	}
-	if modifier.Keep(path, []byte("Items")) {
+	if modifier.Keep(path, byteLitItems) {
 		for i := range obj.Items {
 			if obj.Items[i] != nil {
-				obj.Items[i].filter(modifier, append(path, []byte(".Items")...))
+				obj.Items[i].filter(modifier, append(path, byteLitDotItems...))
 			}
 		}
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Items), GetType("Order.Items"))
 	}
-	if modifier.Keep(path, []byte("Labels")) {
+	if modifier.Keep(path, byteLitLabels) {
 		// Labels - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Labels), GetType("Order.Labels"))
 	}
-	if modifier.Keep(path, []byte("Customer")) {
+	if modifier.Keep(path, byteLitCustomer) {
 		if obj.Customer != nil {
-			obj.Customer.filter(modifier, append(path, []byte(".Customer")...))
+			obj.Customer.filter(modifier, append(path, byteLitDotCustomer...))
 		}
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Customer), GetType("Order.Customer"))
 	}
-	if modifier.Keep(path, []byte("Ext")) {
+	if modifier.Keep(path, byteLitExt) {
 		if obj.Ext != nil {
-			filterStructpbStruct(obj.Ext, modifier, append(path, []byte(".Ext")...))
+			filterStructpbStruct(obj.Ext, modifier, append(path, byteLitDotExt...))
 		}
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Ext), GetType("Order.Ext"))
@@ -497,7 +497,7 @@ func (obj *Order) filter(modifier FieldModifier, path []byte) {
 func (obj *Order) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order")...))
+	obj.filter(modifier, append(initPath, byteLitOrder...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -523,20 +523,20 @@ func (dst *Order) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order")) {
+	if !bytes.Equal(parts[0], byteLitOrder) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Id")) {
+	if bytes.Equal(parts[1], byteLitId) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -546,7 +546,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Id), GetType("Order.Id"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Total")) {
+	if bytes.Equal(parts[1], byteLitTotal) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -556,7 +556,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Total), GetType("Order.Total"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Quantity")) {
+	if bytes.Equal(parts[1], byteLitQuantity) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -566,7 +566,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Quantity), GetType("Order.Quantity"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Paid")) {
+	if bytes.Equal(parts[1], byteLitPaid) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -576,7 +576,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Paid), GetType("Order.Paid"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Status")) {
+	if bytes.Equal(parts[1], byteLitStatus) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -586,7 +586,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Status), GetType("Order.Status"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Tags")) {
+	if bytes.Equal(parts[1], byteLitTags) {
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Tags), GetType("Order.Tags"), nil
 		}
@@ -606,7 +606,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Tags[index]), GetType("Order.Tags"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Codes")) {
+	if bytes.Equal(parts[1], byteLitCodes) {
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Codes), GetType("Order.Codes"), nil
 		}
@@ -626,7 +626,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Codes[index]), GetType("Order.Codes"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Items")) {
+	if bytes.Equal(parts[1], byteLitItems) {
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Items), GetType("Order.Items"), nil
 		}
@@ -652,7 +652,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Items[index]), GetType("Order.Items"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Labels")) {
+	if bytes.Equal(parts[1], byteLitLabels) {
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Labels), GetType("Order.Labels"), nil
 		}
@@ -671,7 +671,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&value), GetType("Order.Labels"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Customer")) {
+	if bytes.Equal(parts[1], byteLitCustomer) {
 		if obj.Customer == nil {
 			return nil, nil, fmt.Errorf("field Customer is nil")
 		}
@@ -681,7 +681,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		return unsafe.Pointer(&obj.Customer), GetType("Order.Customer"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Ext")) {
+	if bytes.Equal(parts[1], byteLitExt) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -697,10 +697,10 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 
 func (src *Order_Channel) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order_Channel {
 	dst := AcquireOrder_Channel()
-	if redefiner.Redefine("Order_Channel.Name", wildcardPath, []byte("Name"), unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
+	if redefiner.Redefine("Order_Channel.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
-	if redefiner.Redefine("Order_Channel.Region", wildcardPath, []byte("Region"), unsafe.Pointer(&src.Region), unsafe.Pointer(&dst.Region)) == RedefineKeep {
+	if redefiner.Redefine("Order_Channel.Region", wildcardPath, byteLitRegion, unsafe.Pointer(&src.Region), unsafe.Pointer(&dst.Region)) == RedefineKeep {
 		dst.Region = src.Region
 	}
 
@@ -712,7 +712,7 @@ func (src *Order_Channel) Copy() *Order_Channel {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order_Channel")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder_Channel...))
 }
 
 func (dst *Order_Channel) CopyFrom(src *Order_Channel) {
@@ -720,12 +720,12 @@ func (dst *Order_Channel) CopyFrom(src *Order_Channel) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order_Channel")...)
+	wildcardPath := append(initPath, byteLitOrder_Channel...)
 	redefiner := DefaultFieldsRedefiner
-	if redefiner.Redefine("Order_Channel.Name", wildcardPath, []byte("Name"), unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
+	if redefiner.Redefine("Order_Channel.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
-	if redefiner.Redefine("Order_Channel.Region", wildcardPath, []byte("Region"), unsafe.Pointer(&src.Region), unsafe.Pointer(&dst.Region)) == RedefineKeep {
+	if redefiner.Redefine("Order_Channel.Region", wildcardPath, byteLitRegion, unsafe.Pointer(&src.Region), unsafe.Pointer(&dst.Region)) == RedefineKeep {
 		dst.Region = src.Region
 	}
 }
@@ -735,7 +735,7 @@ func (src *Order_Channel) CopyWithRedefiner(redefiner FieldRedefiner) *Order_Cha
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order_Channel")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder_Channel...))
 }
 
 func AcquireOrder_Channel() *Order_Channel {
@@ -743,12 +743,12 @@ func AcquireOrder_Channel() *Order_Channel {
 }
 
 func (obj *Order_Channel) filter(modifier FieldModifier, path []byte) {
-	if modifier.Keep(path, []byte("Name")) {
+	if modifier.Keep(path, byteLitName) {
 		// Name - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Name), GetType("Order_Channel.Name"))
 	}
-	if modifier.Keep(path, []byte("Region")) {
+	if modifier.Keep(path, byteLitRegion) {
 		// Region - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Region), GetType("Order_Channel.Region"))
@@ -759,7 +759,7 @@ func (obj *Order_Channel) filter(modifier FieldModifier, path []byte) {
 func (obj *Order_Channel) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order_Channel")...))
+	obj.filter(modifier, append(initPath, byteLitOrder_Channel...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -785,20 +785,20 @@ func (dst *Order_Channel) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Channel) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order_Channel")) {
+	if !bytes.Equal(parts[0], byteLitOrder_Channel) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order_Channel) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Name")) {
+	if bytes.Equal(parts[1], byteLitName) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -808,7 +808,7 @@ func (obj *Order_Channel) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer,
 		return unsafe.Pointer(&obj.Name), GetType("Order_Channel.Name"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Region")) {
+	if bytes.Equal(parts[1], byteLitRegion) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -824,14 +824,14 @@ func (obj *Order_Channel) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer,
 
 func (src *Order_Customer) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order_Customer {
 	dst := AcquireOrder_Customer()
-	if redefiner.Redefine("Order_Customer.Name", wildcardPath, []byte("Name"), unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
+	if redefiner.Redefine("Order_Customer.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
-	if redefiner.Redefine("Order_Customer.Geo", wildcardPath, []byte("Geo"), unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+	if redefiner.Redefine("Order_Customer.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
 		if src.Geo == nil {
 			dst.Geo = nil
 		} else {
-			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, []byte(".Geo")...))
+			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 		}
 	}
 
@@ -843,7 +843,7 @@ func (src *Order_Customer) Copy() *Order_Customer {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order_Customer")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder_Customer...))
 }
 
 func (dst *Order_Customer) CopyFrom(src *Order_Customer) {
@@ -851,16 +851,16 @@ func (dst *Order_Customer) CopyFrom(src *Order_Customer) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order_Customer")...)
+	wildcardPath := append(initPath, byteLitOrder_Customer...)
 	redefiner := DefaultFieldsRedefiner
-	if redefiner.Redefine("Order_Customer.Name", wildcardPath, []byte("Name"), unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
+	if redefiner.Redefine("Order_Customer.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
-	if redefiner.Redefine("Order_Customer.Geo", wildcardPath, []byte("Geo"), unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+	if redefiner.Redefine("Order_Customer.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
 		if src.Geo == nil {
 			dst.Geo = nil
 		} else {
-			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, []byte(".Geo")...))
+			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 		}
 	}
 }
@@ -870,7 +870,7 @@ func (src *Order_Customer) CopyWithRedefiner(redefiner FieldRedefiner) *Order_Cu
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order_Customer")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder_Customer...))
 }
 
 func AcquireOrder_Customer() *Order_Customer {
@@ -878,14 +878,14 @@ func AcquireOrder_Customer() *Order_Customer {
 }
 
 func (obj *Order_Customer) filter(modifier FieldModifier, path []byte) {
-	if modifier.Keep(path, []byte("Name")) {
+	if modifier.Keep(path, byteLitName) {
 		// Name - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Name), GetType("Order_Customer.Name"))
 	}
-	if modifier.Keep(path, []byte("Geo")) {
+	if modifier.Keep(path, byteLitGeo) {
 		if obj.Geo != nil {
-			obj.Geo.filter(modifier, append(path, []byte(".Geo")...))
+			obj.Geo.filter(modifier, append(path, byteLitDotGeo...))
 		}
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Geo), GetType("Order_Customer.Geo"))
@@ -896,7 +896,7 @@ func (obj *Order_Customer) filter(modifier FieldModifier, path []byte) {
 func (obj *Order_Customer) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order_Customer")...))
+	obj.filter(modifier, append(initPath, byteLitOrder_Customer...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -922,20 +922,20 @@ func (dst *Order_Customer) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Customer) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order_Customer")) {
+	if !bytes.Equal(parts[0], byteLitOrder_Customer) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order_Customer) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Name")) {
+	if bytes.Equal(parts[1], byteLitName) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -945,7 +945,7 @@ func (obj *Order_Customer) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer
 		return unsafe.Pointer(&obj.Name), GetType("Order_Customer.Name"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Geo")) {
+	if bytes.Equal(parts[1], byteLitGeo) {
 		if obj.Geo == nil {
 			return nil, nil, fmt.Errorf("field Geo is nil")
 		}
@@ -961,10 +961,10 @@ func (obj *Order_Customer) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer
 
 func (src *Order_Geo) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order_Geo {
 	dst := AcquireOrder_Geo()
-	if redefiner.Redefine("Order_Geo.Country", wildcardPath, []byte("Country"), unsafe.Pointer(&src.Country), unsafe.Pointer(&dst.Country)) == RedefineKeep {
+	if redefiner.Redefine("Order_Geo.Country", wildcardPath, byteLitCountry, unsafe.Pointer(&src.Country), unsafe.Pointer(&dst.Country)) == RedefineKeep {
 		dst.Country = src.Country
 	}
-	if redefiner.Redefine("Order_Geo.Lat", wildcardPath, []byte("Lat"), unsafe.Pointer(&src.Lat), unsafe.Pointer(&dst.Lat)) == RedefineKeep {
+	if redefiner.Redefine("Order_Geo.Lat", wildcardPath, byteLitLat, unsafe.Pointer(&src.Lat), unsafe.Pointer(&dst.Lat)) == RedefineKeep {
 		dst.Lat = src.Lat
 	}
 
@@ -976,7 +976,7 @@ func (src *Order_Geo) Copy() *Order_Geo {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order_Geo")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder_Geo...))
 }
 
 func (dst *Order_Geo) CopyFrom(src *Order_Geo) {
@@ -984,12 +984,12 @@ func (dst *Order_Geo) CopyFrom(src *Order_Geo) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order_Geo")...)
+	wildcardPath := append(initPath, byteLitOrder_Geo...)
 	redefiner := DefaultFieldsRedefiner
-	if redefiner.Redefine("Order_Geo.Country", wildcardPath, []byte("Country"), unsafe.Pointer(&src.Country), unsafe.Pointer(&dst.Country)) == RedefineKeep {
+	if redefiner.Redefine("Order_Geo.Country", wildcardPath, byteLitCountry, unsafe.Pointer(&src.Country), unsafe.Pointer(&dst.Country)) == RedefineKeep {
 		dst.Country = src.Country
 	}
-	if redefiner.Redefine("Order_Geo.Lat", wildcardPath, []byte("Lat"), unsafe.Pointer(&src.Lat), unsafe.Pointer(&dst.Lat)) == RedefineKeep {
+	if redefiner.Redefine("Order_Geo.Lat", wildcardPath, byteLitLat, unsafe.Pointer(&src.Lat), unsafe.Pointer(&dst.Lat)) == RedefineKeep {
 		dst.Lat = src.Lat
 	}
 }
@@ -999,7 +999,7 @@ func (src *Order_Geo) CopyWithRedefiner(redefiner FieldRedefiner) *Order_Geo {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order_Geo")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder_Geo...))
 }
 
 func AcquireOrder_Geo() *Order_Geo {
@@ -1007,12 +1007,12 @@ func AcquireOrder_Geo() *Order_Geo {
 }
 
 func (obj *Order_Geo) filter(modifier FieldModifier, path []byte) {
-	if modifier.Keep(path, []byte("Country")) {
+	if modifier.Keep(path, byteLitCountry) {
 		// Country - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Country), GetType("Order_Geo.Country"))
 	}
-	if modifier.Keep(path, []byte("Lat")) {
+	if modifier.Keep(path, byteLitLat) {
 		// Lat - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Lat), GetType("Order_Geo.Lat"))
@@ -1023,7 +1023,7 @@ func (obj *Order_Geo) filter(modifier FieldModifier, path []byte) {
 func (obj *Order_Geo) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order_Geo")...))
+	obj.filter(modifier, append(initPath, byteLitOrder_Geo...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -1049,20 +1049,20 @@ func (dst *Order_Geo) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Geo) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order_Geo")) {
+	if !bytes.Equal(parts[0], byteLitOrder_Geo) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order_Geo) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Country")) {
+	if bytes.Equal(parts[1], byteLitCountry) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -1072,7 +1072,7 @@ func (obj *Order_Geo) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, ref
 		return unsafe.Pointer(&obj.Country), GetType("Order_Geo.Country"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Lat")) {
+	if bytes.Equal(parts[1], byteLitLat) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -1088,10 +1088,10 @@ func (obj *Order_Geo) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, ref
 
 func (src *Order_Item) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order_Item {
 	dst := AcquireOrder_Item()
-	if redefiner.Redefine("Order_Item.Sku", wildcardPath, []byte("Sku"), unsafe.Pointer(&src.Sku), unsafe.Pointer(&dst.Sku)) == RedefineKeep {
+	if redefiner.Redefine("Order_Item.Sku", wildcardPath, byteLitSku, unsafe.Pointer(&src.Sku), unsafe.Pointer(&dst.Sku)) == RedefineKeep {
 		dst.Sku = src.Sku
 	}
-	if redefiner.Redefine("Order_Item.Price", wildcardPath, []byte("Price"), unsafe.Pointer(&src.Price), unsafe.Pointer(&dst.Price)) == RedefineKeep {
+	if redefiner.Redefine("Order_Item.Price", wildcardPath, byteLitPrice, unsafe.Pointer(&src.Price), unsafe.Pointer(&dst.Price)) == RedefineKeep {
 		dst.Price = src.Price
 	}
 
@@ -1103,7 +1103,7 @@ func (src *Order_Item) Copy() *Order_Item {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order_Item")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder_Item...))
 }
 
 func (dst *Order_Item) CopyFrom(src *Order_Item) {
@@ -1111,12 +1111,12 @@ func (dst *Order_Item) CopyFrom(src *Order_Item) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order_Item")...)
+	wildcardPath := append(initPath, byteLitOrder_Item...)
 	redefiner := DefaultFieldsRedefiner
-	if redefiner.Redefine("Order_Item.Sku", wildcardPath, []byte("Sku"), unsafe.Pointer(&src.Sku), unsafe.Pointer(&dst.Sku)) == RedefineKeep {
+	if redefiner.Redefine("Order_Item.Sku", wildcardPath, byteLitSku, unsafe.Pointer(&src.Sku), unsafe.Pointer(&dst.Sku)) == RedefineKeep {
 		dst.Sku = src.Sku
 	}
-	if redefiner.Redefine("Order_Item.Price", wildcardPath, []byte("Price"), unsafe.Pointer(&src.Price), unsafe.Pointer(&dst.Price)) == RedefineKeep {
+	if redefiner.Redefine("Order_Item.Price", wildcardPath, byteLitPrice, unsafe.Pointer(&src.Price), unsafe.Pointer(&dst.Price)) == RedefineKeep {
 		dst.Price = src.Price
 	}
 }
@@ -1126,7 +1126,7 @@ func (src *Order_Item) CopyWithRedefiner(redefiner FieldRedefiner) *Order_Item {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order_Item")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder_Item...))
 }
 
 func AcquireOrder_Item() *Order_Item {
@@ -1134,12 +1134,12 @@ func AcquireOrder_Item() *Order_Item {
 }
 
 func (obj *Order_Item) filter(modifier FieldModifier, path []byte) {
-	if modifier.Keep(path, []byte("Sku")) {
+	if modifier.Keep(path, byteLitSku) {
 		// Sku - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Sku), GetType("Order_Item.Sku"))
 	}
-	if modifier.Keep(path, []byte("Price")) {
+	if modifier.Keep(path, byteLitPrice) {
 		// Price - simple field
 	} else {
 		ZeroValue(unsafe.Pointer(&obj.Price), GetType("Order_Item.Price"))
@@ -1150,7 +1150,7 @@ func (obj *Order_Item) filter(modifier FieldModifier, path []byte) {
 func (obj *Order_Item) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order_Item")...))
+	obj.filter(modifier, append(initPath, byteLitOrder_Item...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -1176,20 +1176,20 @@ func (dst *Order_Item) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Item) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order_Item")) {
+	if !bytes.Equal(parts[0], byteLitOrder_Item) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order_Item) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Sku")) {
+	if bytes.Equal(parts[1], byteLitSku) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -1199,7 +1199,7 @@ func (obj *Order_Item) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, re
 		return unsafe.Pointer(&obj.Sku), GetType("Order_Item.Sku"), nil
 	}
 
-	if bytes.Equal(parts[1], []byte("Price")) {
+	if bytes.Equal(parts[1], byteLitPrice) {
 		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
@@ -1225,7 +1225,7 @@ func (src *Order_Kiosk) Copy() *Order_Kiosk {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order_Kiosk")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder_Kiosk...))
 }
 
 func (dst *Order_Kiosk) CopyFrom(src *Order_Kiosk) {
@@ -1233,7 +1233,7 @@ func (dst *Order_Kiosk) CopyFrom(src *Order_Kiosk) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order_Kiosk")...)
+	wildcardPath := append(initPath, byteLitOrder_Kiosk...)
 	redefiner := DefaultFieldsRedefiner
 	_ = redefiner
 	_ = wildcardPath
@@ -1245,7 +1245,7 @@ func (src *Order_Kiosk) CopyWithRedefiner(redefiner FieldRedefiner) *Order_Kiosk
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order_Kiosk")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder_Kiosk...))
 }
 
 func AcquireOrder_Kiosk() *Order_Kiosk {
@@ -1262,7 +1262,7 @@ func (obj *Order_Kiosk) filter(modifier FieldModifier, path []byte) {
 func (obj *Order_Kiosk) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order_Kiosk")...))
+	obj.filter(modifier, append(initPath, byteLitOrder_Kiosk...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -1288,20 +1288,20 @@ func (dst *Order_Kiosk) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Kiosk) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order_Kiosk")) {
+	if !bytes.Equal(parts[0], byteLitOrder_Kiosk) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order_Kiosk) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Kiosk")) {
+	if bytes.Equal(parts[1], byteLitKiosk) {
 		if len(parts) > 3 {
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
 		}
@@ -1326,7 +1326,7 @@ func (src *Order_Shop) Copy() *Order_Shop {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(DefaultFieldsRedefiner, append(initPath, []byte("Order_Shop")...))
+	return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitOrder_Shop...))
 }
 
 func (dst *Order_Shop) CopyFrom(src *Order_Shop) {
@@ -1334,7 +1334,7 @@ func (dst *Order_Shop) CopyFrom(src *Order_Shop) {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	wildcardPath := append(initPath, []byte("Order_Shop")...)
+	wildcardPath := append(initPath, byteLitOrder_Shop...)
 	redefiner := DefaultFieldsRedefiner
 	_ = redefiner
 	_ = wildcardPath
@@ -1348,7 +1348,7 @@ func (src *Order_Shop) CopyWithRedefiner(redefiner FieldRedefiner) *Order_Shop {
 	defer func() {
 		putSliceByte(initPath)
 	}()
-	return src.copy(redefiner, append(initPath, []byte("Order_Shop")...))
+	return src.copy(redefiner, append(initPath, byteLitOrder_Shop...))
 }
 
 func AcquireOrder_Shop() *Order_Shop {
@@ -1359,7 +1359,7 @@ func (obj *Order_Shop) filter(modifier FieldModifier, path []byte) {
 	_ = modifier
 	_ = path
 	if obj.Shop != nil {
-		obj.Shop.filter(modifier, append(path, []byte(".Shop")...))
+		obj.Shop.filter(modifier, append(path, byteLitDotShop...))
 	}
 
 }
@@ -1367,7 +1367,7 @@ func (obj *Order_Shop) filter(modifier FieldModifier, path []byte) {
 func (obj *Order_Shop) Filter(modifier FieldModifier) {
 	initPath := getSliceByte()
 	defer putSliceByte(initPath)
-	obj.filter(modifier, append(initPath, []byte("Order_Shop")...))
+	obj.filter(modifier, append(initPath, byteLitOrder_Shop...))
 }
 
 // MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
@@ -1393,20 +1393,20 @@ func (dst *Order_Shop) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Shop) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	parts := bytes.Split(pathToField, byteLitDot)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
 		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
 	}
-	if !bytes.Equal(parts[0], []byte("Order_Shop")) {
+	if !bytes.Equal(parts[0], byteLitOrder_Shop) {
 		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
 	}
 	return obj.getValueUnsafePointer(parts)
 }
 
 func (obj *Order_Shop) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
-	if bytes.Equal(parts[1], []byte("Shop")) {
+	if bytes.Equal(parts[1], byteLitShop) {
 		if obj.Shop == nil {
 			return nil, nil, fmt.Errorf("field Shop is nil")
 		}
@@ -1419,3 +1419,43 @@ func (obj *Order_Shop) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, re
 	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
 
 }
+
+// Field names and path segments, converted once rather than on every call.
+// See hoistByteLiterals in the generator for why.
+var (
+	byteLitDot            = []byte(".")
+	byteLitDotCustomer    = []byte(".Customer")
+	byteLitDotExt         = []byte(".Ext")
+	byteLitDotGeo         = []byte(".Geo")
+	byteLitDotItems       = []byte(".Items")
+	byteLitDotKiosk       = []byte(".Kiosk")
+	byteLitDotShop        = []byte(".Shop")
+	byteLitChannelOneof   = []byte("ChannelOneof")
+	byteLitCodes          = []byte("Codes")
+	byteLitCountry        = []byte("Country")
+	byteLitCustomer       = []byte("Customer")
+	byteLitExt            = []byte("Ext")
+	byteLitGeo            = []byte("Geo")
+	byteLitId             = []byte("Id")
+	byteLitItems          = []byte("Items")
+	byteLitKiosk          = []byte("Kiosk")
+	byteLitLabels         = []byte("Labels")
+	byteLitLat            = []byte("Lat")
+	byteLitName           = []byte("Name")
+	byteLitOrder          = []byte("Order")
+	byteLitOrder_Channel  = []byte("Order_Channel")
+	byteLitOrder_Customer = []byte("Order_Customer")
+	byteLitOrder_Geo      = []byte("Order_Geo")
+	byteLitOrder_Item     = []byte("Order_Item")
+	byteLitOrder_Kiosk    = []byte("Order_Kiosk")
+	byteLitOrder_Shop     = []byte("Order_Shop")
+	byteLitPaid           = []byte("Paid")
+	byteLitPrice          = []byte("Price")
+	byteLitQuantity       = []byte("Quantity")
+	byteLitRegion         = []byte("Region")
+	byteLitShop           = []byte("Shop")
+	byteLitSku            = []byte("Sku")
+	byteLitStatus         = []byte("Status")
+	byteLitTags           = []byte("Tags")
+	byteLitTotal          = []byte("Total")
+)

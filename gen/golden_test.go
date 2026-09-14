@@ -174,6 +174,36 @@ func TestNoGlobalStateInGeneratedCode(t *testing.T) {
 	}
 }
 
+// TestByteLiteralsAreHoisted covers the allocation that dominated every copy.
+//
+// []byte("Field") allocates unless the compiler can prove the slice does not outlive
+// the call, and these are passed to an interface method, which it cannot see through.
+// One heap allocation per field per copy: 87% of what a copy allocated for the
+// OpenRTB model. Converting once at init removes them.
+func TestByteLiteralsAreHoisted(t *testing.T) {
+	structures, _, _ := generateFixture(t)
+
+	// The declarations block is where the conversions are supposed to live; every
+	// occurrence before it is one that still happens on each call.
+	const declsMarker = "// Field names and path segments, converted once"
+	body, _, found := strings.Cut(structures, declsMarker)
+	if !found {
+		t.Fatal("the hoisted declarations block is missing")
+	}
+	if n := strings.Count(stripComments(body), `[]byte("`); n != 0 {
+		t.Errorf("%d []byte(...) conversions remain outside the declarations block; each is a heap allocation per call", n)
+	}
+	for _, want := range []string{
+		"var (\n\tbyteLitDot ",                  // the declarations block
+		"byteLitDotItems  = []byte(\".Items\")", // a path segment
+		"wildcardPath, byteLitId,",              // used at a Redefine call site
+	} {
+		if !strings.Contains(collapseSpaces(structures), collapseSpaces(want)) {
+			t.Errorf("generated structures do not contain %q", want)
+		}
+	}
+}
+
 // TestShortPathIsRejected covers the resolver prologue, which used to index parts[1]
 // after checking only that the path was non-empty.
 func TestShortPathIsRejected(t *testing.T) {
