@@ -51,6 +51,11 @@ const (
 //   - dst: Pointer to the destination value.
 //
 // Write to dst only when returning RedefineSet.
+//
+// path and field are read-only, and must not be retained past the call. field is a
+// shared slice created once at package initialisation — writing through it corrupts
+// every later call in the process — and path is a slice of a pooled buffer the copy
+// reuses and overwrites as it descends. Copy either one if you need it afterwards.
 type FieldRedefiner interface {
 	Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult
 }
@@ -61,7 +66,11 @@ func (m *NoOpFieldRedefiner) Redefine(typ string, path, field []byte, src unsafe
 	return RedefineKeep
 }
 
-// FieldModifier defines in-place field modification operations
+// FieldModifier defines in-place field modification operations.
+//
+// As with FieldRedefiner, path and field are read-only and must not be retained past
+// the call: field is shared across every call in the process, and path is a slice of
+// a pooled buffer that is overwritten as the walk descends.
 type FieldModifier interface {
 	// Keep returns true if field should be kept, false if it should be zeroed
 	Keep(path, field []byte) bool

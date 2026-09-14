@@ -152,6 +152,12 @@ type FieldRedefiner interface {
 
 Write to `dst` only when returning `RedefineSet`.
 
+**`path` and `field` are read-only and must not be retained past the call.** `field`
+is a slice created once at package initialisation and shared by every call, so
+writing through it corrupts every later call in the process; `path` is a slice of a
+pooled buffer the copy overwrites as it descends. Copy either one if you need it to
+outlive the call — using it as a map key inside the call is fine.
+
 Three results rather than a bool because for a member of a oneof, "I replaced it" and
 "leave it out" are different outcomes: the first has to wrap the new value back into
 the oneof, the second has to leave the oneof empty. A bool cannot say which.
