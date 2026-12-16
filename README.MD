@@ -83,7 +83,7 @@ func SetSliceBytePoolCapacity(capacity uint) // initial size of the pooled path 
 ### 1. Install
 
 ```bash
-go install github.com/Adtelligent/json-stream@latest
+go install github.com/Adtelligent/json-stream/cmd/json-stream@latest
 go install github.com/valyala/quicktemplate/qtc@latest
 ```
 
@@ -183,19 +183,22 @@ which the generator emits:
 ## Supported field types
 
 Integers (`int` through `uint64`), strings, booleans, `float32`/`float64`, slices,
-maps, structs, pointers, and `structpb.Struct`.
+maps, structs, pointers, and `structpb.Struct`. A map key is a `string`, a `bool` or
+a predeclared integer type, as in protobuf; a float or a named type as the key is a
+generation error.
 
 ## Development
 
 ```bash
-go test ./...                # run the golden tests
-go test ./gen -update        # regenerate the golden files after an intended change
+go test ./...                     # run the golden tests
+go test ./internal/gen -update    # regenerate the golden files after an intended change
 ```
 
-`gen/testdata/input.go.txt` is a small fixture covering every field shape the
-generator treats differently; the goldens next to it are its expected output. After
-changing a template, run with `-update` and **read the diff** — that diff is the
-review.
+`internal/gen/testdata/fixture.src.go` and `internal/gen/testdata/order.src.go` are
+small fixtures covering every field shape the generator treats differently. Each
+golden case in `internal/gen/golden_test.go` runs one fixture with one set of options;
+its expected output is in `internal/gen/testdata/golden/<case>/`. After changing a
+template, run with `-update` and **read the diff** — that diff is the review.
 
 ## Benchmarks
 

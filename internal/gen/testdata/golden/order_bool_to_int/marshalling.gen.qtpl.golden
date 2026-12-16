@@ -1,0 +1,47 @@
+{% stripspace %}
+{% import (
+"log"
+) %}
+
+	{% func orderJSON(d *Order, mask FieldsMask) %}
+		{
+{% if d.ChannelOneof != nil && mask.In("Order.ChannelOneof") %}{% if v0, ok := d.ChannelOneof.(*Order_Kiosk); ok %}
+				{%= order_KioskJSON(v0, mask) %}
+			{% elseif v1, ok := d.ChannelOneof.(*Order_Shop); ok %}
+				{%= order_ShopJSON(v1, mask) %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.ChannelOneof, omitting it. Value: %+v", d.ChannelOneof) %}
+			{% endif %}{% endif %}
+	}
+	{% endfunc %}
+
+	{% func order_ChannelJSON(d *Order_Channel, mask FieldsMask) %}
+		{
+	}
+	{% endfunc %}
+
+	{% func order_CustomerJSON(d *Order_Customer, mask FieldsMask) %}
+		{
+	}
+	{% endfunc %}
+
+	{% func order_GeoJSON(d *Order_Geo, mask FieldsMask) %}
+		{
+	}
+	{% endfunc %}
+
+	{% func order_ItemJSON(d *Order_Item, mask FieldsMask) %}
+		{
+	}
+	{% endfunc %}
+
+	{% func order_KioskJSON(d *Order_Kiosk, mask FieldsMask) %}
+		
+	{% endfunc %}
+
+	{% func order_ShopJSON(d *Order_Shop, mask FieldsMask) %}
+		
+	{% endfunc %}
+
+
+{% endstripspace %}

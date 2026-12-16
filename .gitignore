@@ -2,6 +2,7 @@
 /.idea/
 /.vscode/
 *.iml
+.DS_Store
 
 # Go build, test and profiling output. `go test -memprofile` leaves a compiled test
 # binary next to the package, which is large and easy to commit by accident.
@@ -12,3 +13,6 @@
 
 # Scratch output directory used by the Makefile targets
 /test/
+
+# Issue tracker scratch files
+.scratch/

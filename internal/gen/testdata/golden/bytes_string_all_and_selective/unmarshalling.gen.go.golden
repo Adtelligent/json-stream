@@ -1,0 +1,139 @@
+package fixture
+
+import (
+	"unsafe"
+	"reflect"
+	jsoniter "github.com/json-iterator/go"
+	"github.com/modern-go/reflect2"
+)
+
+// jsonAPI is this package's own frozen jsoniter config. It must not be
+// jsoniter.ConfigCompatibleWithStandardLibrary: that is a process-wide singleton, so
+// registering our extension on it would change JSON decoding for every other
+// package in the binary that uses the same config.
+var jsonAPI = jsoniter.Config{
+	EscapeHTML:             true,
+	SortMapKeys:            true,
+	ValidateJsonRawMessage: true,
+}.Froze()
+
+func init() {
+	jsonAPI.RegisterExtension(&customExtension{})
+}
+
+func UnmarshalJson(data []byte, v interface{}) error {
+	return jsonAPI.Unmarshal(data, v)
+}
+
+type customExtension struct{}
+
+func (ext *customExtension) UpdateStructDescriptor(structDescriptor *jsoniter.StructDescriptor) {
+	if structDescriptor.Type.String() == "fixture.Request" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "DistributionchannelOneof" {
+				baseLevel := len(structDescriptor.Fields) + 1
+				binding_DistributionchannelOneof_Request_App := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"app"},
+					ToNames: []string{"app"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderRequest_App_{defaultDecoder: field.Decoder, fieldName: "app"},
+				}
+				{
+					rv := reflect.ValueOf(binding_DistributionchannelOneof_Request_App).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_DistributionchannelOneof_Request_App)
+				baseLevel++
+				binding_DistributionchannelOneof_Request_Site := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"site"},
+					ToNames: []string{"site"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderRequest_Site_{defaultDecoder: field.Decoder, fieldName: "site"},
+				}
+				{
+					rv := reflect.ValueOf(binding_DistributionchannelOneof_Request_Site).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_DistributionchannelOneof_Request_Site)
+				baseLevel++
+
+			}
+		}
+	}
+	if structDescriptor.Type.String() == "fixture.Device" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "Ext" {
+				field.Decoder = &byteStringDecoder{}
+				break
+			}
+		}
+	}
+	if structDescriptor.Type.String() == "fixture.Imp" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "Ext" {
+				field.Decoder = &byteStringDecoder{}
+				break
+			}
+		}
+	}
+
+}
+type myInterfaceFieldDecoderRequest_App_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderRequest_App_) GetFieldName() string { return d.fieldName }
+
+func (d myInterfaceFieldDecoderRequest_App_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	instance := new(Request_App)
+	iter.ReadVal(&instance.App)
+	*((*isRequest_DistributionchannelOneof)(ptr)) = instance
+}
+type myInterfaceFieldDecoderRequest_Site_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderRequest_Site_) GetFieldName() string { return d.fieldName }
+
+func (d myInterfaceFieldDecoderRequest_Site_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	instance := new(Request_Site)
+	iter.ReadVal(&instance.Site)
+	*((*isRequest_DistributionchannelOneof)(ptr)) = instance
+}
+func (ext *customExtension) CreateMapKeyDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
+func (ext *customExtension) CreateMapKeyEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+func (ext *customExtension) CreateDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
+func (ext *customExtension) CreateEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+func (ext *customExtension) DecorateDecoder(typ reflect2.Type, decoder jsoniter.ValDecoder) jsoniter.ValDecoder {
+	return decoder
+}
+func (ext *customExtension) DecorateEncoder(typ reflect2.Type, encoder jsoniter.ValEncoder) jsoniter.ValEncoder {
+	return encoder
+}
+type byteStringDecoder struct{}
+
+func (d *byteStringDecoder) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	switch iter.WhatIsNext() {
+	case jsoniter.NilValue:
+		iter.ReadNil()
+		*((*[]byte)(ptr)) = nil
+	case jsoniter.StringValue:
+		*((*[]byte)(ptr)) = readStringBytes(iter)
+	default:
+		iter.ReportError("byteStringDecoder", "expected string or null")
+	}
+}
+
+func readStringBytes(iter *jsoniter.Iterator) []byte {
+	s := iter.ReadString()
+	if len(s) < 2 {
+		return []byte(s)
+	}
+	return unsafe.Slice(unsafe.StringData(s), len(s))
+}

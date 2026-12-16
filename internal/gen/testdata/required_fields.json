@@ -1,0 +1,4 @@
+{
+  "Request": ["Test", "Tmax", "Device"],
+  "Imp": ["Bidfloor"]
+}

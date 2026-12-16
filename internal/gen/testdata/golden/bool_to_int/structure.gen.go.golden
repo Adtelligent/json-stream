@@ -1,0 +1,2165 @@
+
+package fixture
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"log"
+	"reflect"
+	"strconv"
+	"sync"
+	"unsafe"
+
+	"github.com/golang/protobuf/proto"
+	structpb "github.com/golang/protobuf/ptypes/struct"
+)
+
+var DefaultFieldsRedefiner = &NoOpFieldRedefiner{}
+
+// RedefineResult tells the copy what a FieldRedefiner did with a field.
+//
+// A plain bool cannot express this: for an ordinary field "I wrote a replacement"
+// and "leave this out" have the same effect, but for a member of a oneof they do
+// not. Setting it means the copy has to wrap the new value back into the oneof,
+// while dropping it means leaving the oneof empty, and the copy cannot tell those
+// apart from a single bool.
+type RedefineResult uint8
+
+const (
+	// RedefineKeep means the redefiner did not touch dst, so the field is copied
+	// from src as usual.
+	RedefineKeep RedefineResult = iota
+	// RedefineSet means the redefiner wrote a replacement value into dst.
+	RedefineSet
+	// RedefineDrop means the field must be left at its zero value.
+	RedefineDrop
+)
+
+// FieldRedefiner redefines a field's value while a message is being copied.
+// Parameters:
+//   - typ: A type string, for example "BidRequest_Device_UserAgent.Browsers".
+//     It encodes both the structure name and the field name (see GetType).
+//   - path: The path from the main object to the target object, e.g., "BidRequest.Device.Sua".
+//   - field: The field name within the structure, e.g., "Browsers".
+//   - src: Pointer to the source value.
+//   - dst: Pointer to the destination value.
+//
+// Write to dst only when returning RedefineSet.
+//
+// path and field are read-only, and must not be retained past the call. field is a
+// shared slice created once at package initialisation — writing through it corrupts
+// every later call in the process — and path is a slice of a pooled buffer the copy
+// reuses and overwrites as it descends. Copy either one if you need it afterwards.
+type FieldRedefiner interface {
+	Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult
+}
+
+// SubtreeSharer lets a copy skip whole subtrees the redefiner will not touch.
+//
+// A FieldRedefiner is asked about one field at a time, so the copy has no way to
+// know that nothing under BidRequest.Device will be redefined and clones the entire
+// subtree to find out. A redefiner driven by a set of rules does know, and answering
+// here lets the copy share those subtrees with the source instead: for a rule set
+// that only rewrites imp.bidfloor, that is the difference between cloning the whole
+// request and cloning three impressions.
+//
+// Implementing it is optional; a redefiner that does not is treated as touching
+// everything, which is what Copy and CopyFrom rely on to stay deep copies.
+//
+// Shared subtrees alias the source. A copy produced this way must be treated as
+// read-only below the fields the rules touch — mutating it changes the original and
+// every other copy taken from it.
+type SubtreeSharer interface {
+	// SubtreeTouched reports whether any field at or below path+field may be
+	// redefined. It must be conservative: returning true always is correct, and
+	// returning false for a subtree that is then redefined silently corrupts the
+	// source.
+	SubtreeTouched(path, field []byte) bool
+}
+
+// shareSubtree reports whether the copy may alias this subtree instead of cloning it.
+func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
+	sharer, ok := redefiner.(SubtreeSharer)
+	return ok && !sharer.SubtreeTouched(path, field)
+}
+
+type NoOpFieldRedefiner struct{}
+
+func (m *NoOpFieldRedefiner) Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult {
+	return RedefineKeep
+}
+
+// FieldModifier defines in-place field modification operations.
+//
+// As with FieldRedefiner, path and field are read-only and must not be retained past
+// the call: field is shared across every call in the process, and path is a slice of
+// a pooled buffer that is overwritten as the walk descends.
+type FieldModifier interface {
+	// Keep returns true if field should be kept, false if it should be zeroed
+	Keep(path, field []byte) bool
+}
+
+// ZeroValue sets field to zero value based on its type
+func ZeroValue(ptr unsafe.Pointer, typ reflect.Type) {
+	if typ == nil {
+		return
+	}
+	switch typ.Kind() {
+	case reflect.Ptr, reflect.Map:
+		// One word each, so clearing the pointer is the whole value.
+		*(*unsafe.Pointer)(ptr) = nil
+	case reflect.Slice, reflect.Interface, reflect.Struct:
+		// These are several words wide. A slice is data, len and cap; clearing only
+		// the data pointer left a slice that reported its old length over nil
+		// memory, so reading it crashed. An interface is a type word and a data
+		// word. Let reflect write the whole zero value rather than guess at the
+		// layout.
+		reflect.NewAt(typ, ptr).Elem().SetZero()
+	case reflect.String:
+		*(*string)(ptr) = ""
+	case reflect.Bool:
+		*(*bool)(ptr) = false
+	case reflect.Int:
+		*(*int)(ptr) = 0
+	case reflect.Int8:
+		*(*int8)(ptr) = 0
+	case reflect.Int16:
+		*(*int16)(ptr) = 0
+	case reflect.Int32:
+		*(*int32)(ptr) = 0
+	case reflect.Int64:
+		*(*int64)(ptr) = 0
+	case reflect.Uint:
+		*(*uint)(ptr) = 0
+	case reflect.Uint8:
+		*(*uint8)(ptr) = 0
+	case reflect.Uint16:
+		*(*uint16)(ptr) = 0
+	case reflect.Uint32:
+		*(*uint32)(ptr) = 0
+	case reflect.Uint64:
+		*(*uint64)(ptr) = 0
+	case reflect.Float32:
+		*(*float32)(ptr) = 0
+	case reflect.Float64:
+		*(*float64)(ptr) = 0
+	}
+}
+
+// filterStructpbStruct filters structpb.Struct fields in-place
+func filterStructpbStruct(s *structpb.Struct, modifier FieldModifier, basePath []byte) {
+	if s == nil || s.Fields == nil {
+		return
+	}
+	for key := range s.Fields {
+		keyBytes := []byte(key)
+		if !modifier.Keep(basePath, keyBytes) {
+			delete(s.Fields, key)
+			continue
+		}
+		// Recursive filtering for nested structs
+		if val := s.Fields[key]; val != nil {
+			if nested := val.GetStructValue(); nested != nil {
+				nestedPath := append(basePath, byteLitDot...)
+				nestedPath = append(nestedPath, keyBytes...)
+				filterStructpbStruct(nested, modifier, nestedPath)
+			}
+		}
+	}
+}
+
+// capSliceBytePool is the initial capacity of the pooled path buffers.
+//
+// This used to be a flag.Uint registered at package level. A generated library must
+// not put flags in the global flag set: the value leaks into the command line of
+// every importing binary, and since every package generated by json-stream used the
+// same flag name, a binary importing two of them panicked at startup with
+// "flag redefined: capSliceBytePool". Callers that need a different size can set it
+// from their own configuration before serving.
+var capSliceBytePool uint = 1024
+
+// SetSliceBytePoolCapacity sets the initial capacity of the pooled path buffers. Call
+// it during start-up, before any copy or marshal operation; buffers already in the
+// pool keep their previous capacity.
+func SetSliceBytePoolCapacity(capacity uint) {
+	capSliceBytePool = capacity
+}
+
+var sliceBytePool = sync.Pool{
+	New: func() interface{} {
+		return make([]byte, 0, capSliceBytePool)
+	},
+}
+
+func getSliceByte() []byte {
+	return sliceBytePool.Get().([]byte)
+}
+
+func putSliceByte(slice []byte) {
+	sliceBytePool.Put(slice[:0])
+}
+
+var FieldsMasksZero *FieldsLimiter
+
+// FieldsMask is an interface that controls which fields are included during JSON marshaling.
+// Parameters:
+// - path: A path string identifying the field, e.g., "BidRequest.Device.Ip".
+//         The format follows the structure: "{StructName}.{FieldName}" or nested paths.
+// The In method should return true if the field should be included in the output;
+// if false, the field will be omitted from the JSON.
+type FieldsMask interface {
+	In(path string) bool
+}
+
+type FieldsLimiter struct {
+	Fields map[string]struct{}
+}
+
+func (m *FieldsLimiter) In(path string) bool {
+	if m == nil {
+		return true
+	}
+
+	_, ok := m.Fields[path]
+	return ok
+}
+
+type FieldsScanner struct {
+	Fields map[string]struct{}
+}
+
+func (m *FieldsScanner) In(path string) bool {
+	if m.Fields == nil {
+		m.Fields = make(map[string]struct{})
+	}
+	m.Fields[path] = struct{}{}
+	return true
+}
+
+var fieldTypeMap = map[string]reflect.Type{
+	"App.Bundle": reflect.TypeOf(App{}.Bundle),
+	"App.Paid": reflect.TypeOf(App{}.Paid),
+	"Device.Ua": reflect.TypeOf(Device{}.Ua),
+	"Device.Geo": reflect.TypeOf(Device{}.Geo),
+	"Device.Ext": reflect.TypeOf(Device{}.Ext),
+	"Device.Segments": reflect.TypeOf(Device{}.Segments),
+	"Device.Val": reflect.TypeOf(Device{}.Val),
+	"Geo.Lat": reflect.TypeOf(Geo{}.Lat),
+	"Geo.Lon": reflect.TypeOf(Geo{}.Lon),
+	"Geo.Country": reflect.TypeOf(Geo{}.Country),
+	"Imp.Id": reflect.TypeOf(Imp{}.Id),
+	"Imp.Bidfloor": reflect.TypeOf(Imp{}.Bidfloor),
+	"Imp.Secure": reflect.TypeOf(Imp{}.Secure),
+	"Imp.Exp": reflect.TypeOf(Imp{}.Exp),
+	"Imp.Adm": reflect.TypeOf(Imp{}.Adm),
+	"Imp.Ext": reflect.TypeOf(Imp{}.Ext),
+	"Imp.Battr": reflect.TypeOf(Imp{}.Battr),
+	"Imp.Keywords": reflect.TypeOf(Imp{}.Keywords),
+	"Imp.Metadata": reflect.TypeOf(Imp{}.Metadata),
+	"Publisher.Id": reflect.TypeOf(Publisher{}.Id),
+	"Publisher.Cat": reflect.TypeOf(Publisher{}.Cat),
+	"Request.Id": reflect.TypeOf(Request{}.Id),
+	"Request.Test": reflect.TypeOf(Request{}.Test),
+	"Request.Tmax": reflect.TypeOf(Request{}.Tmax),
+	"Request.Timestamp": reflect.TypeOf(Request{}.Timestamp),
+	"Request.Auctionid": reflect.TypeOf(Request{}.Auctionid),
+	"Request.At": reflect.TypeOf(Request{}.At),
+	"Request.Cur": reflect.TypeOf(Request{}.Cur),
+	"Request.Imp": reflect.TypeOf(Request{}.Imp),
+	"Request.Device": reflect.TypeOf(Request{}.Device),
+	"Request.DistributionchannelOneof": reflect.TypeOf(Request{}.DistributionchannelOneof),
+	"Request.App": reflect.TypeOf(Request_App{}.App),
+	"Request.Site": reflect.TypeOf(Request_Site{}.Site),
+	"Request_App.App": reflect.TypeOf(Request_App{}.App),
+	"Request_Site.Site": reflect.TypeOf(Request_Site{}.Site),
+	"Segment.Id": reflect.TypeOf(Segment{}.Id),
+	"Segment.Value": reflect.TypeOf(Segment{}.Value),
+	"Site.Id": reflect.TypeOf(Site{}.Id),
+	"Site.Domain": reflect.TypeOf(Site{}.Domain),
+	"Site.Publisher": reflect.TypeOf(Site{}.Publisher),
+}
+func GetType(path string) reflect.Type {
+	return fieldTypeMap[path]
+}
+// OneofVariants lists, for every message field that holds a oneof, the concrete
+// wrappers it can contain. The key is "Message.Field", e.g.
+// "BidRequest.DistributionchannelOneof".
+//
+// A oneof is an interface field, and its implementors cannot be enumerated at run
+// time because the interface is unexported. A walk over the schema therefore stops
+// at a oneof unless it fills the field first, which is what this table is for.
+var OneofVariants = map[string][]func() any{
+	"Request.DistributionchannelOneof": {
+		func() any { return &Request_App{} },
+		func() any { return &Request_Site{} },
+	},
+}
+
+func (src *App) copy(redefiner FieldRedefiner, wildcardPath []byte) *App {
+    dst := AcquireApp()
+	if redefiner.Redefine("App.Bundle", wildcardPath, byteLitBundle, unsafe.Pointer(&src.Bundle), unsafe.Pointer(&dst.Bundle)) == RedefineKeep {
+		dst.Bundle = src.Bundle
+	}
+	if redefiner.Redefine("App.Paid", wildcardPath, byteLitPaid, unsafe.Pointer(&src.Paid), unsafe.Pointer(&dst.Paid)) == RedefineKeep {
+		dst.Paid = src.Paid
+	}
+
+    return dst
+}
+
+func (src *App) Copy() *App {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitApp...))
+}
+
+func (dst *App) CopyFrom(src *App) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitApp...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("App.Bundle", wildcardPath, byteLitBundle, unsafe.Pointer(&src.Bundle), unsafe.Pointer(&dst.Bundle)) == RedefineKeep {
+		dst.Bundle = src.Bundle
+	}
+	if redefiner.Redefine("App.Paid", wildcardPath, byteLitPaid, unsafe.Pointer(&src.Paid), unsafe.Pointer(&dst.Paid)) == RedefineKeep {
+		dst.Paid = src.Paid
+	}
+}
+
+func (src *App) CopyWithRedefiner(redefiner FieldRedefiner) *App {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitApp...))
+}
+
+func AcquireApp() *App  {
+	return new(App)
+}
+
+func (obj *App) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitBundle) {
+		// Bundle - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Bundle), GetType("App.Bundle"))
+	}
+	if modifier.Keep(path, byteLitPaid) {
+		// Paid - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Paid), GetType("App.Paid"))
+	}
+
+}
+
+func (obj *App) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitApp...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *App) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writeappJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *App) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writeappJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *App) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writeappJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *App) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitApp) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *App) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitBundle) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Bundle), GetType("App.Bundle"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitPaid) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Paid), GetType("App.Paid"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Device) copy(redefiner FieldRedefiner, wildcardPath []byte) *Device {
+    dst := AcquireDevice()
+	if redefiner.Redefine("Device.Ua", wildcardPath, byteLitUa, unsafe.Pointer(&src.Ua), unsafe.Pointer(&dst.Ua)) == RedefineKeep {
+		dst.Ua = src.Ua
+	}
+	if redefiner.Redefine("Device.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+		if src.Geo == nil {
+			dst.Geo = nil
+		} else if shareSubtree(redefiner, wildcardPath, byteLitGeo) {
+			dst.Geo = src.Geo
+		} else {
+			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
+		}
+	}
+	if redefiner.Redefine("Device.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
+		dst.Ext = append(dst.Ext[:0], src.Ext...)
+	}
+	if redefiner.Redefine("Device.Segments", wildcardPath, byteLitSegments, unsafe.Pointer(&src.Segments), unsafe.Pointer(&dst.Segments)) == RedefineKeep {
+		if len(src.Segments) == 0 {
+			if len(dst.Segments) != 0 {
+				dst.Segments = make(map[int32]*Segment, len(dst.Segments))
+			}
+		} else {
+			dst.Segments = make(map[int32]*Segment, len(src.Segments))
+			for k, v := range src.Segments {
+				if v == nil {
+					dst.Segments[k] = nil
+				} else {
+					dst.Segments[k] = v.copy(redefiner, append(wildcardPath, byteLitDotSegments...))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Device.Val", wildcardPath, byteLitVal, unsafe.Pointer(&src.Val), unsafe.Pointer(&dst.Val)) == RedefineKeep {
+		if src.Val == nil {
+			dst.Val = nil
+		} else {
+			dst.Val = proto.Clone(src.Val).(*structpb.Value)
+		}
+	}
+
+    return dst
+}
+
+func (src *Device) Copy() *Device {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitDevice...))
+}
+
+func (dst *Device) CopyFrom(src *Device) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitDevice...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Device.Ua", wildcardPath, byteLitUa, unsafe.Pointer(&src.Ua), unsafe.Pointer(&dst.Ua)) == RedefineKeep {
+		dst.Ua = src.Ua
+	}
+	if redefiner.Redefine("Device.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+		if src.Geo == nil {
+			dst.Geo = nil
+		} else if shareSubtree(redefiner, wildcardPath, byteLitGeo) {
+			dst.Geo = src.Geo
+		} else {
+			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
+		}
+	}
+	if redefiner.Redefine("Device.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
+		dst.Ext = append(dst.Ext[:0], src.Ext...)
+	}
+	if redefiner.Redefine("Device.Segments", wildcardPath, byteLitSegments, unsafe.Pointer(&src.Segments), unsafe.Pointer(&dst.Segments)) == RedefineKeep {
+		if len(src.Segments) == 0 {
+			if len(dst.Segments) != 0 {
+				dst.Segments = make(map[int32]*Segment, len(dst.Segments))
+			}
+		} else {
+			dst.Segments = make(map[int32]*Segment, len(src.Segments))
+			for k, v := range src.Segments {
+				if v == nil {
+					dst.Segments[k] = nil
+				} else {
+					dst.Segments[k] = v.copy(redefiner, append(wildcardPath, byteLitDotSegments...))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Device.Val", wildcardPath, byteLitVal, unsafe.Pointer(&src.Val), unsafe.Pointer(&dst.Val)) == RedefineKeep {
+		if src.Val == nil {
+			dst.Val = nil
+		} else {
+			dst.Val = proto.Clone(src.Val).(*structpb.Value)
+		}
+	}
+}
+
+func (src *Device) CopyWithRedefiner(redefiner FieldRedefiner) *Device {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitDevice...))
+}
+
+func AcquireDevice() *Device  {
+	return new(Device)
+}
+
+func (obj *Device) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitUa) {
+		// Ua - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Ua), GetType("Device.Ua"))
+	}
+	if modifier.Keep(path, byteLitGeo) {
+		if obj.Geo != nil {
+			obj.Geo.filter(modifier, append(path, byteLitDotGeo...))
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Geo), GetType("Device.Geo"))
+	}
+	if modifier.Keep(path, byteLitExt) {
+		// Ext - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Ext), GetType("Device.Ext"))
+	}
+	if modifier.Keep(path, byteLitSegments) {
+		for k, v := range obj.Segments {
+			if v != nil {
+				v.filter(modifier, append(path, byteLitDotSegments...))
+				obj.Segments[k] = v
+			}
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Segments), GetType("Device.Segments"))
+	}
+	if modifier.Keep(path, byteLitVal) {
+		// Val - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Val), GetType("Device.Val"))
+	}
+
+}
+
+func (obj *Device) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitDevice...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Device) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writedeviceJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Device) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writedeviceJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Device) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writedeviceJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Device) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitDevice) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Device) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitUa) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Ua), GetType("Device.Ua"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitGeo) {
+		if obj.Geo == nil {
+			return nil, nil, fmt.Errorf("field Geo is nil")
+		}
+		if len(parts) > 2 {
+			return obj.Geo.getValueUnsafePointer(parts[1:])
+		}
+		return unsafe.Pointer(&obj.Geo), GetType("Device.Geo"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitExt) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Ext), GetType("Device.Ext"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Ext) == 0 {
+				return nil, nil, fmt.Errorf("slice Ext is empty")
+			}
+			return unsafe.Pointer(&obj.Ext[0]), GetType("Device.Ext"), nil
+		}
+		if index < 0 || index >= len(obj.Ext) {
+			return nil, nil, fmt.Errorf("invalid index for slice Ext: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Ext[index]), GetType("Device.Ext"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitSegments) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Segments), GetType("Device.Segments"), nil
+		}
+		parsedKey, err := strconv.ParseInt(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])), 10, 32)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map Segments: %s", parts[2])
+		}
+		key := int32(parsedKey)
+		value, ok := obj.Segments[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map Segments: %v", key)
+		}
+		if value == nil {
+			return nil, nil, fmt.Errorf("nil value for key %v in map Segments", key)
+		}
+		if len(parts) > 3 {
+			return value.getValueUnsafePointer(parts[2:])
+		}
+		return unsafe.Pointer(&value), GetType("Device.Segments"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitVal) {
+		if len(parts) > 2 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		if obj.Val == nil {
+			return nil, nil, fmt.Errorf("field Val is nil")
+		}
+		return unsafe.Pointer(&obj.Val), GetType("Device.Val"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Geo) copy(redefiner FieldRedefiner, wildcardPath []byte) *Geo {
+    dst := AcquireGeo()
+	if redefiner.Redefine("Geo.Lat", wildcardPath, byteLitLat, unsafe.Pointer(&src.Lat), unsafe.Pointer(&dst.Lat)) == RedefineKeep {
+		dst.Lat = src.Lat
+	}
+	if redefiner.Redefine("Geo.Lon", wildcardPath, byteLitLon, unsafe.Pointer(&src.Lon), unsafe.Pointer(&dst.Lon)) == RedefineKeep {
+		dst.Lon = src.Lon
+	}
+	if redefiner.Redefine("Geo.Country", wildcardPath, byteLitCountry, unsafe.Pointer(&src.Country), unsafe.Pointer(&dst.Country)) == RedefineKeep {
+		dst.Country = src.Country
+	}
+
+    return dst
+}
+
+func (src *Geo) Copy() *Geo {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitGeo...))
+}
+
+func (dst *Geo) CopyFrom(src *Geo) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitGeo...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Geo.Lat", wildcardPath, byteLitLat, unsafe.Pointer(&src.Lat), unsafe.Pointer(&dst.Lat)) == RedefineKeep {
+		dst.Lat = src.Lat
+	}
+	if redefiner.Redefine("Geo.Lon", wildcardPath, byteLitLon, unsafe.Pointer(&src.Lon), unsafe.Pointer(&dst.Lon)) == RedefineKeep {
+		dst.Lon = src.Lon
+	}
+	if redefiner.Redefine("Geo.Country", wildcardPath, byteLitCountry, unsafe.Pointer(&src.Country), unsafe.Pointer(&dst.Country)) == RedefineKeep {
+		dst.Country = src.Country
+	}
+}
+
+func (src *Geo) CopyWithRedefiner(redefiner FieldRedefiner) *Geo {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitGeo...))
+}
+
+func AcquireGeo() *Geo  {
+	return new(Geo)
+}
+
+func (obj *Geo) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitLat) {
+		// Lat - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Lat), GetType("Geo.Lat"))
+	}
+	if modifier.Keep(path, byteLitLon) {
+		// Lon - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Lon), GetType("Geo.Lon"))
+	}
+	if modifier.Keep(path, byteLitCountry) {
+		// Country - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Country), GetType("Geo.Country"))
+	}
+
+}
+
+func (obj *Geo) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitGeo...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Geo) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writegeoJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Geo) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writegeoJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Geo) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writegeoJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Geo) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitGeo) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Geo) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitLat) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Lat), GetType("Geo.Lat"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitLon) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Lon), GetType("Geo.Lon"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitCountry) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Country), GetType("Geo.Country"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Imp) copy(redefiner FieldRedefiner, wildcardPath []byte) *Imp {
+    dst := AcquireImp()
+	if redefiner.Redefine("Imp.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Imp.Bidfloor", wildcardPath, byteLitBidfloor, unsafe.Pointer(&src.Bidfloor), unsafe.Pointer(&dst.Bidfloor)) == RedefineKeep {
+		dst.Bidfloor = src.Bidfloor
+	}
+	if redefiner.Redefine("Imp.Secure", wildcardPath, byteLitSecure, unsafe.Pointer(&src.Secure), unsafe.Pointer(&dst.Secure)) == RedefineKeep {
+		dst.Secure = src.Secure
+	}
+	if redefiner.Redefine("Imp.Exp", wildcardPath, byteLitExp, unsafe.Pointer(&src.Exp), unsafe.Pointer(&dst.Exp)) == RedefineKeep {
+		dst.Exp = src.Exp
+	}
+	if redefiner.Redefine("Imp.Adm", wildcardPath, byteLitAdm, unsafe.Pointer(&src.Adm), unsafe.Pointer(&dst.Adm)) == RedefineKeep {
+		dst.Adm = src.Adm
+	}
+	if redefiner.Redefine("Imp.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
+		dst.Ext = append(dst.Ext[:0], src.Ext...)
+	}
+	if redefiner.Redefine("Imp.Battr", wildcardPath, byteLitBattr, unsafe.Pointer(&src.Battr), unsafe.Pointer(&dst.Battr)) == RedefineKeep {
+		dst.Battr = append(dst.Battr[:0], src.Battr...)
+	}
+	if redefiner.Redefine("Imp.Keywords", wildcardPath, byteLitKeywords, unsafe.Pointer(&src.Keywords), unsafe.Pointer(&dst.Keywords)) == RedefineKeep {
+		if len(src.Keywords) == 0 {
+			if len(dst.Keywords) != 0 {
+				dst.Keywords = make(map[string]string, len(dst.Keywords))
+			}
+		} else {
+			dst.Keywords = make(map[string]string, len(src.Keywords))
+
+			for k, v := range src.Keywords {
+				dst.Keywords[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Imp.Metadata", wildcardPath, byteLitMetadata, unsafe.Pointer(&src.Metadata), unsafe.Pointer(&dst.Metadata)) == RedefineKeep {
+		if src.Metadata == nil {
+			dst.Metadata = nil
+		} else {
+			dst.Metadata = proto.Clone(src.Metadata).(*structpb.Struct)
+		}
+	}
+
+    return dst
+}
+
+func (src *Imp) Copy() *Imp {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitImp...))
+}
+
+func (dst *Imp) CopyFrom(src *Imp) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitImp...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Imp.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Imp.Bidfloor", wildcardPath, byteLitBidfloor, unsafe.Pointer(&src.Bidfloor), unsafe.Pointer(&dst.Bidfloor)) == RedefineKeep {
+		dst.Bidfloor = src.Bidfloor
+	}
+	if redefiner.Redefine("Imp.Secure", wildcardPath, byteLitSecure, unsafe.Pointer(&src.Secure), unsafe.Pointer(&dst.Secure)) == RedefineKeep {
+		dst.Secure = src.Secure
+	}
+	if redefiner.Redefine("Imp.Exp", wildcardPath, byteLitExp, unsafe.Pointer(&src.Exp), unsafe.Pointer(&dst.Exp)) == RedefineKeep {
+		dst.Exp = src.Exp
+	}
+	if redefiner.Redefine("Imp.Adm", wildcardPath, byteLitAdm, unsafe.Pointer(&src.Adm), unsafe.Pointer(&dst.Adm)) == RedefineKeep {
+		dst.Adm = src.Adm
+	}
+	if redefiner.Redefine("Imp.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
+		dst.Ext = append(dst.Ext[:0], src.Ext...)
+	}
+	if redefiner.Redefine("Imp.Battr", wildcardPath, byteLitBattr, unsafe.Pointer(&src.Battr), unsafe.Pointer(&dst.Battr)) == RedefineKeep {
+		dst.Battr = append(dst.Battr[:0], src.Battr...)
+	}
+	if redefiner.Redefine("Imp.Keywords", wildcardPath, byteLitKeywords, unsafe.Pointer(&src.Keywords), unsafe.Pointer(&dst.Keywords)) == RedefineKeep {
+		if len(src.Keywords) == 0 {
+			if len(dst.Keywords) != 0 {
+				dst.Keywords = make(map[string]string, len(dst.Keywords))
+			}
+		} else {
+			dst.Keywords = make(map[string]string, len(src.Keywords))
+
+			for k, v := range src.Keywords {
+				dst.Keywords[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Imp.Metadata", wildcardPath, byteLitMetadata, unsafe.Pointer(&src.Metadata), unsafe.Pointer(&dst.Metadata)) == RedefineKeep {
+		if src.Metadata == nil {
+			dst.Metadata = nil
+		} else {
+			dst.Metadata = proto.Clone(src.Metadata).(*structpb.Struct)
+		}
+	}
+}
+
+func (src *Imp) CopyWithRedefiner(redefiner FieldRedefiner) *Imp {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitImp...))
+}
+
+func AcquireImp() *Imp  {
+	return new(Imp)
+}
+
+func (obj *Imp) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitId) {
+		// Id - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Imp.Id"))
+	}
+	if modifier.Keep(path, byteLitBidfloor) {
+		// Bidfloor - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Bidfloor), GetType("Imp.Bidfloor"))
+	}
+	if modifier.Keep(path, byteLitSecure) {
+		// Secure - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Secure), GetType("Imp.Secure"))
+	}
+	if modifier.Keep(path, byteLitExp) {
+		// Exp - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Exp), GetType("Imp.Exp"))
+	}
+	if modifier.Keep(path, byteLitAdm) {
+		// Adm - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Adm), GetType("Imp.Adm"))
+	}
+	if modifier.Keep(path, byteLitExt) {
+		// Ext - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Ext), GetType("Imp.Ext"))
+	}
+	if modifier.Keep(path, byteLitBattr) {
+		// Battr - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Battr), GetType("Imp.Battr"))
+	}
+	if modifier.Keep(path, byteLitKeywords) {
+		// Keywords - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Keywords), GetType("Imp.Keywords"))
+	}
+	if modifier.Keep(path, byteLitMetadata) {
+		if obj.Metadata != nil {
+			filterStructpbStruct(obj.Metadata, modifier, append(path, byteLitDotMetadata...))
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Metadata), GetType("Imp.Metadata"))
+	}
+
+}
+
+func (obj *Imp) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitImp...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Imp) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writeimpJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Imp) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writeimpJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Imp) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writeimpJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Imp) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitImp) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Imp) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitId) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Id), GetType("Imp.Id"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitBidfloor) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Bidfloor), GetType("Imp.Bidfloor"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitSecure) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Secure), GetType("Imp.Secure"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitExp) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Exp), GetType("Imp.Exp"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitAdm) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Adm), GetType("Imp.Adm"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitExt) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Ext), GetType("Imp.Ext"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Ext) == 0 {
+				return nil, nil, fmt.Errorf("slice Ext is empty")
+			}
+			return unsafe.Pointer(&obj.Ext[0]), GetType("Imp.Ext"), nil
+		}
+		if index < 0 || index >= len(obj.Ext) {
+			return nil, nil, fmt.Errorf("invalid index for slice Ext: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Ext[index]), GetType("Imp.Ext"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitBattr) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Battr), GetType("Imp.Battr"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Battr) == 0 {
+				return nil, nil, fmt.Errorf("slice Battr is empty")
+			}
+			return unsafe.Pointer(&obj.Battr[0]), GetType("Imp.Battr"), nil
+		}
+		if index < 0 || index >= len(obj.Battr) {
+			return nil, nil, fmt.Errorf("invalid index for slice Battr: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Battr[index]), GetType("Imp.Battr"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitKeywords) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Keywords), GetType("Imp.Keywords"), nil
+		}
+		key := unsafe.String(unsafe.SliceData(parts[2]), len(parts[2]))
+		value, ok := obj.Keywords[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map Keywords: %s", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&value), GetType("Imp.Keywords"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitMetadata) {
+		if len(parts) > 2 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		if obj.Metadata == nil {
+			return nil, nil, fmt.Errorf("field Metadata is nil")
+		}
+		return unsafe.Pointer(&obj.Metadata), GetType("Imp.Metadata"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Publisher) copy(redefiner FieldRedefiner, wildcardPath []byte) *Publisher {
+    dst := AcquirePublisher()
+	if redefiner.Redefine("Publisher.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Publisher.Cat", wildcardPath, byteLitCat, unsafe.Pointer(&src.Cat), unsafe.Pointer(&dst.Cat)) == RedefineKeep {
+		dst.Cat = append(dst.Cat[:0], src.Cat...)
+	}
+
+    return dst
+}
+
+func (src *Publisher) Copy() *Publisher {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitPublisher...))
+}
+
+func (dst *Publisher) CopyFrom(src *Publisher) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitPublisher...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Publisher.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Publisher.Cat", wildcardPath, byteLitCat, unsafe.Pointer(&src.Cat), unsafe.Pointer(&dst.Cat)) == RedefineKeep {
+		dst.Cat = append(dst.Cat[:0], src.Cat...)
+	}
+}
+
+func (src *Publisher) CopyWithRedefiner(redefiner FieldRedefiner) *Publisher {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitPublisher...))
+}
+
+func AcquirePublisher() *Publisher  {
+	return new(Publisher)
+}
+
+func (obj *Publisher) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitId) {
+		// Id - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Publisher.Id"))
+	}
+	if modifier.Keep(path, byteLitCat) {
+		// Cat - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Cat), GetType("Publisher.Cat"))
+	}
+
+}
+
+func (obj *Publisher) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitPublisher...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Publisher) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writepublisherJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Publisher) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writepublisherJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Publisher) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writepublisherJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Publisher) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitPublisher) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Publisher) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitId) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Id), GetType("Publisher.Id"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitCat) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Cat), GetType("Publisher.Cat"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Cat) == 0 {
+				return nil, nil, fmt.Errorf("slice Cat is empty")
+			}
+			return unsafe.Pointer(&obj.Cat[0]), GetType("Publisher.Cat"), nil
+		}
+		if index < 0 || index >= len(obj.Cat) {
+			return nil, nil, fmt.Errorf("invalid index for slice Cat: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Cat[index]), GetType("Publisher.Cat"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Request) copy(redefiner FieldRedefiner, wildcardPath []byte) *Request {
+    dst := AcquireRequest()
+	if redefiner.Redefine("Request.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Request.Test", wildcardPath, byteLitTest, unsafe.Pointer(&src.Test), unsafe.Pointer(&dst.Test)) == RedefineKeep {
+		dst.Test = src.Test
+	}
+	if redefiner.Redefine("Request.Tmax", wildcardPath, byteLitTmax, unsafe.Pointer(&src.Tmax), unsafe.Pointer(&dst.Tmax)) == RedefineKeep {
+		dst.Tmax = src.Tmax
+	}
+	if redefiner.Redefine("Request.Timestamp", wildcardPath, byteLitTimestamp, unsafe.Pointer(&src.Timestamp), unsafe.Pointer(&dst.Timestamp)) == RedefineKeep {
+		dst.Timestamp = src.Timestamp
+	}
+	if redefiner.Redefine("Request.Auctionid", wildcardPath, byteLitAuctionid, unsafe.Pointer(&src.Auctionid), unsafe.Pointer(&dst.Auctionid)) == RedefineKeep {
+		dst.Auctionid = src.Auctionid
+	}
+	if redefiner.Redefine("Request.At", wildcardPath, byteLitAt, unsafe.Pointer(&src.At), unsafe.Pointer(&dst.At)) == RedefineKeep {
+		dst.At = src.At
+	}
+	if redefiner.Redefine("Request.Cur", wildcardPath, byteLitCur, unsafe.Pointer(&src.Cur), unsafe.Pointer(&dst.Cur)) == RedefineKeep {
+		dst.Cur = append(dst.Cur[:0], src.Cur...)
+	}
+	if redefiner.Redefine("Request.Imp", wildcardPath, byteLitImp, unsafe.Pointer(&src.Imp), unsafe.Pointer(&dst.Imp)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitImp) {
+			dst.Imp = src.Imp
+		} else {
+			dst.Imp = dst.Imp[:0]
+			for _, d := range src.Imp {
+				if d == nil {
+					dst.Imp = append(dst.Imp, nil)
+				} else {
+					dst.Imp = append(dst.Imp, d.copy(redefiner, append(wildcardPath, byteLitDotImp...)))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Request.Device", wildcardPath, byteLitDevice, unsafe.Pointer(&src.Device), unsafe.Pointer(&dst.Device)) == RedefineKeep {
+		if src.Device == nil {
+			dst.Device = nil
+		} else if shareSubtree(redefiner, wildcardPath, byteLitDevice) {
+			dst.Device = src.Device
+		} else {
+			dst.Device = src.Device.copy(redefiner, append(wildcardPath, byteLitDotDevice...))
+		}
+	}
+
+	if src.DistributionchannelOneof != nil {
+		if v0, ok := src.DistributionchannelOneof.(*Request_App); ok && v0.App != nil {
+			w0 := &Request_App{}
+			switch redefiner.Redefine("Request.App", wildcardPath, byteLitApp, unsafe.Pointer(&v0.App), unsafe.Pointer(&w0.App)) {
+			case RedefineKeep:
+				dst.DistributionchannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotApp...))
+			case RedefineSet:
+				dst.DistributionchannelOneof = w0
+			}
+		} else if v1, ok := src.DistributionchannelOneof.(*Request_Site); ok && v1.Site != nil {
+			w1 := &Request_Site{}
+			switch redefiner.Redefine("Request.Site", wildcardPath, byteLitSite, unsafe.Pointer(&v1.Site), unsafe.Pointer(&w1.Site)) {
+			case RedefineKeep:
+				dst.DistributionchannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotSite...))
+			case RedefineSet:
+				dst.DistributionchannelOneof = w1
+			}
+		} else {
+			log.Printf("unknown DistributionchannelOneof %v", dst.DistributionchannelOneof)
+		}
+	}
+
+    return dst
+}
+
+func (src *Request) Copy() *Request {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitRequest...))
+}
+
+func (dst *Request) CopyFrom(src *Request) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitRequest...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Request.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Request.Test", wildcardPath, byteLitTest, unsafe.Pointer(&src.Test), unsafe.Pointer(&dst.Test)) == RedefineKeep {
+		dst.Test = src.Test
+	}
+	if redefiner.Redefine("Request.Tmax", wildcardPath, byteLitTmax, unsafe.Pointer(&src.Tmax), unsafe.Pointer(&dst.Tmax)) == RedefineKeep {
+		dst.Tmax = src.Tmax
+	}
+	if redefiner.Redefine("Request.Timestamp", wildcardPath, byteLitTimestamp, unsafe.Pointer(&src.Timestamp), unsafe.Pointer(&dst.Timestamp)) == RedefineKeep {
+		dst.Timestamp = src.Timestamp
+	}
+	if redefiner.Redefine("Request.Auctionid", wildcardPath, byteLitAuctionid, unsafe.Pointer(&src.Auctionid), unsafe.Pointer(&dst.Auctionid)) == RedefineKeep {
+		dst.Auctionid = src.Auctionid
+	}
+	if redefiner.Redefine("Request.At", wildcardPath, byteLitAt, unsafe.Pointer(&src.At), unsafe.Pointer(&dst.At)) == RedefineKeep {
+		dst.At = src.At
+	}
+	if redefiner.Redefine("Request.Cur", wildcardPath, byteLitCur, unsafe.Pointer(&src.Cur), unsafe.Pointer(&dst.Cur)) == RedefineKeep {
+		dst.Cur = append(dst.Cur[:0], src.Cur...)
+	}
+	if redefiner.Redefine("Request.Imp", wildcardPath, byteLitImp, unsafe.Pointer(&src.Imp), unsafe.Pointer(&dst.Imp)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitImp) {
+			dst.Imp = src.Imp
+		} else {
+			dst.Imp = dst.Imp[:0]
+			for _, d := range src.Imp {
+				if d == nil {
+					dst.Imp = append(dst.Imp, nil)
+				} else {
+					dst.Imp = append(dst.Imp, d.copy(redefiner, append(wildcardPath, byteLitDotImp...)))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Request.Device", wildcardPath, byteLitDevice, unsafe.Pointer(&src.Device), unsafe.Pointer(&dst.Device)) == RedefineKeep {
+		if src.Device == nil {
+			dst.Device = nil
+		} else if shareSubtree(redefiner, wildcardPath, byteLitDevice) {
+			dst.Device = src.Device
+		} else {
+			dst.Device = src.Device.copy(redefiner, append(wildcardPath, byteLitDotDevice...))
+		}
+	}
+
+	if src.DistributionchannelOneof != nil {
+		if v0, ok := src.DistributionchannelOneof.(*Request_App); ok && v0.App != nil {
+			w0 := &Request_App{}
+			switch redefiner.Redefine("Request.App", wildcardPath, byteLitApp, unsafe.Pointer(&v0.App), unsafe.Pointer(&w0.App)) {
+			case RedefineKeep:
+				dst.DistributionchannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotApp...))
+			case RedefineSet:
+				dst.DistributionchannelOneof = w0
+			}
+		} else if v1, ok := src.DistributionchannelOneof.(*Request_Site); ok && v1.Site != nil {
+			w1 := &Request_Site{}
+			switch redefiner.Redefine("Request.Site", wildcardPath, byteLitSite, unsafe.Pointer(&v1.Site), unsafe.Pointer(&w1.Site)) {
+			case RedefineKeep:
+				dst.DistributionchannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotSite...))
+			case RedefineSet:
+				dst.DistributionchannelOneof = w1
+			}
+		} else {
+			log.Printf("unknown DistributionchannelOneof %v", dst.DistributionchannelOneof)
+		}
+	}
+}
+
+func (src *Request) CopyWithRedefiner(redefiner FieldRedefiner) *Request {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitRequest...))
+}
+
+func AcquireRequest() *Request  {
+	return new(Request)
+}
+
+func (obj *Request) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitId) {
+		// Id - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Request.Id"))
+	}
+	if modifier.Keep(path, byteLitTest) {
+		// Test - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Test), GetType("Request.Test"))
+	}
+	if modifier.Keep(path, byteLitTmax) {
+		// Tmax - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Tmax), GetType("Request.Tmax"))
+	}
+	if modifier.Keep(path, byteLitTimestamp) {
+		// Timestamp - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Timestamp), GetType("Request.Timestamp"))
+	}
+	if modifier.Keep(path, byteLitAuctionid) {
+		// Auctionid - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Auctionid), GetType("Request.Auctionid"))
+	}
+	if modifier.Keep(path, byteLitAt) {
+		// At - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.At), GetType("Request.At"))
+	}
+	if modifier.Keep(path, byteLitCur) {
+		// Cur - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Cur), GetType("Request.Cur"))
+	}
+	if modifier.Keep(path, byteLitImp) {
+		for i := range obj.Imp {
+			if obj.Imp[i] != nil {
+				obj.Imp[i].filter(modifier, append(path, byteLitDotImp...))
+			}
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Imp), GetType("Request.Imp"))
+	}
+	if modifier.Keep(path, byteLitDevice) {
+		if obj.Device != nil {
+			obj.Device.filter(modifier, append(path, byteLitDotDevice...))
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Device), GetType("Request.Device"))
+	}
+	if modifier.Keep(path, byteLitDistributionchannelOneof) {
+		// DistributionchannelOneof - simple field
+	} else {
+		obj.DistributionchannelOneof = nil
+	}
+
+}
+
+func (obj *Request) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitRequest...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Request) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writerequestJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Request) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writerequestJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Request) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writerequestJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Request) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitRequest) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Request) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitId) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Id), GetType("Request.Id"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitTest) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Test), GetType("Request.Test"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitTmax) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Tmax), GetType("Request.Tmax"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitTimestamp) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Timestamp), GetType("Request.Timestamp"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitAuctionid) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Auctionid), GetType("Request.Auctionid"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitAt) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.At), GetType("Request.At"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitCur) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Cur), GetType("Request.Cur"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Cur) == 0 {
+				return nil, nil, fmt.Errorf("slice Cur is empty")
+			}
+			return unsafe.Pointer(&obj.Cur[0]), GetType("Request.Cur"), nil
+		}
+		if index < 0 || index >= len(obj.Cur) {
+			return nil, nil, fmt.Errorf("invalid index for slice Cur: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Cur[index]), GetType("Request.Cur"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitImp) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Imp), GetType("Request.Imp"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Imp) == 0 {
+				return nil, nil, fmt.Errorf("slice Imp is empty")
+			}
+			if obj.Imp[0] == nil {
+				return nil, nil, fmt.Errorf("nil element at index 0 in slice Imp")
+			}
+			return obj.Imp[0].getValueUnsafePointer(parts[1:])
+		}
+		if index < 0 || index >= len(obj.Imp) {
+			return nil, nil, fmt.Errorf("invalid index for slice Imp: %d", index)
+		}
+		if obj.Imp[index] == nil {
+			return nil, nil, fmt.Errorf("nil element at index %d in slice Imp", index)
+		}
+		if len(parts) > 3 {
+			return obj.Imp[index].getValueUnsafePointer(parts[2:])
+		}
+		return unsafe.Pointer(&obj.Imp[index]), GetType("Request.Imp"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitDevice) {
+		if obj.Device == nil {
+			return nil, nil, fmt.Errorf("field Device is nil")
+		}
+		if len(parts) > 2 {
+			return obj.Device.getValueUnsafePointer(parts[1:])
+		}
+		return unsafe.Pointer(&obj.Device), GetType("Request.Device"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Request_App) copy(redefiner FieldRedefiner, wildcardPath []byte) *Request_App {
+    dst := AcquireRequest_App()
+	if src.App != nil {
+		dst.App = src.App.copy(redefiner, wildcardPath)
+	}
+
+    return dst
+}
+
+func (src *Request_App) Copy() *Request_App {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitRequest_App...))
+}
+
+func (dst *Request_App) CopyFrom(src *Request_App) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitRequest_App...)
+	redefiner := DefaultFieldsRedefiner
+	_ = redefiner
+	_ = wildcardPath
+	if src.App != nil {
+		dst.App = src.App.copy(redefiner, wildcardPath)
+	}
+}
+
+func (src *Request_App) CopyWithRedefiner(redefiner FieldRedefiner) *Request_App {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitRequest_App...))
+}
+
+func AcquireRequest_App() *Request_App  {
+	return new(Request_App)
+}
+
+func (obj *Request_App) filter(modifier FieldModifier, path []byte) {
+	_ = modifier
+	_ = path
+	if obj.App != nil {
+		obj.App.filter(modifier, append(path, byteLitDotApp...))
+	}
+
+}
+
+func (obj *Request_App) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitRequest_App...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Request_App) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writerequest_AppJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Request_App) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writerequest_AppJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Request_App) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writerequest_AppJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Request_App) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitRequest_App) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Request_App) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitApp) {
+		if obj.App == nil {
+			return nil, nil, fmt.Errorf("field App is nil")
+		}
+		if len(parts) > 2 {
+			return obj.App.getValueUnsafePointer(parts[1:])
+		}
+		return unsafe.Pointer(&obj.App), GetType("Request_App.App"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Request_Site) copy(redefiner FieldRedefiner, wildcardPath []byte) *Request_Site {
+    dst := AcquireRequest_Site()
+	if src.Site != nil {
+		dst.Site = src.Site.copy(redefiner, wildcardPath)
+	}
+
+    return dst
+}
+
+func (src *Request_Site) Copy() *Request_Site {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitRequest_Site...))
+}
+
+func (dst *Request_Site) CopyFrom(src *Request_Site) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitRequest_Site...)
+	redefiner := DefaultFieldsRedefiner
+	_ = redefiner
+	_ = wildcardPath
+	if src.Site != nil {
+		dst.Site = src.Site.copy(redefiner, wildcardPath)
+	}
+}
+
+func (src *Request_Site) CopyWithRedefiner(redefiner FieldRedefiner) *Request_Site {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitRequest_Site...))
+}
+
+func AcquireRequest_Site() *Request_Site  {
+	return new(Request_Site)
+}
+
+func (obj *Request_Site) filter(modifier FieldModifier, path []byte) {
+	_ = modifier
+	_ = path
+	if obj.Site != nil {
+		obj.Site.filter(modifier, append(path, byteLitDotSite...))
+	}
+
+}
+
+func (obj *Request_Site) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitRequest_Site...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Request_Site) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writerequest_SiteJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Request_Site) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writerequest_SiteJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Request_Site) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writerequest_SiteJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Request_Site) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitRequest_Site) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Request_Site) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitSite) {
+		if obj.Site == nil {
+			return nil, nil, fmt.Errorf("field Site is nil")
+		}
+		if len(parts) > 2 {
+			return obj.Site.getValueUnsafePointer(parts[1:])
+		}
+		return unsafe.Pointer(&obj.Site), GetType("Request_Site.Site"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Segment) copy(redefiner FieldRedefiner, wildcardPath []byte) *Segment {
+    dst := AcquireSegment()
+	if redefiner.Redefine("Segment.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Segment.Value", wildcardPath, byteLitValue, unsafe.Pointer(&src.Value), unsafe.Pointer(&dst.Value)) == RedefineKeep {
+		dst.Value = src.Value
+	}
+
+    return dst
+}
+
+func (src *Segment) Copy() *Segment {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitSegment...))
+}
+
+func (dst *Segment) CopyFrom(src *Segment) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitSegment...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Segment.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Segment.Value", wildcardPath, byteLitValue, unsafe.Pointer(&src.Value), unsafe.Pointer(&dst.Value)) == RedefineKeep {
+		dst.Value = src.Value
+	}
+}
+
+func (src *Segment) CopyWithRedefiner(redefiner FieldRedefiner) *Segment {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitSegment...))
+}
+
+func AcquireSegment() *Segment  {
+	return new(Segment)
+}
+
+func (obj *Segment) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitId) {
+		// Id - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Segment.Id"))
+	}
+	if modifier.Keep(path, byteLitValue) {
+		// Value - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Value), GetType("Segment.Value"))
+	}
+
+}
+
+func (obj *Segment) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitSegment...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Segment) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writesegmentJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Segment) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writesegmentJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Segment) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writesegmentJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Segment) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitSegment) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Segment) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitId) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Id), GetType("Segment.Id"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitValue) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Value), GetType("Segment.Value"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Site) copy(redefiner FieldRedefiner, wildcardPath []byte) *Site {
+    dst := AcquireSite()
+	if redefiner.Redefine("Site.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Site.Domain", wildcardPath, byteLitDomain, unsafe.Pointer(&src.Domain), unsafe.Pointer(&dst.Domain)) == RedefineKeep {
+		dst.Domain = src.Domain
+	}
+	if redefiner.Redefine("Site.Publisher", wildcardPath, byteLitPublisher, unsafe.Pointer(&src.Publisher), unsafe.Pointer(&dst.Publisher)) == RedefineKeep {
+		dst.Publisher = *src.Publisher.copy(redefiner, append(wildcardPath, byteLitDotPublisher...))
+	}
+
+    return dst
+}
+
+func (src *Site) Copy() *Site {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitSite...))
+}
+
+func (dst *Site) CopyFrom(src *Site) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitSite...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Site.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+	if redefiner.Redefine("Site.Domain", wildcardPath, byteLitDomain, unsafe.Pointer(&src.Domain), unsafe.Pointer(&dst.Domain)) == RedefineKeep {
+		dst.Domain = src.Domain
+	}
+	if redefiner.Redefine("Site.Publisher", wildcardPath, byteLitPublisher, unsafe.Pointer(&src.Publisher), unsafe.Pointer(&dst.Publisher)) == RedefineKeep {
+		dst.Publisher = *src.Publisher.copy(redefiner, append(wildcardPath, byteLitDotPublisher...))
+	}
+}
+
+func (src *Site) CopyWithRedefiner(redefiner FieldRedefiner) *Site {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitSite...))
+}
+
+func AcquireSite() *Site  {
+	return new(Site)
+}
+
+func (obj *Site) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitId) {
+		// Id - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Site.Id"))
+	}
+	if modifier.Keep(path, byteLitDomain) {
+		// Domain - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Domain), GetType("Site.Domain"))
+	}
+	if modifier.Keep(path, byteLitPublisher) {
+		obj.Publisher.filter(modifier, append(path, byteLitDotPublisher...))
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Publisher), GetType("Site.Publisher"))
+	}
+
+}
+
+func (obj *Site) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitSite...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Site) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writesiteJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Site) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writesiteJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Site) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writesiteJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Site) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitSite) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Site) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitId) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Id), GetType("Site.Id"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitDomain) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Domain), GetType("Site.Domain"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitPublisher) {
+			if len(parts) > 2 {
+				return obj.Publisher.getValueUnsafePointer(parts[1:])
+			}
+			return unsafe.Pointer(&obj.Publisher), GetType("Site.Publisher"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+// Field names and path segments, converted once rather than on every call.
+// See hoistByteLiterals in the generator for why.
+var (
+	byteLitDot = []byte(".")
+	byteLitDotApp = []byte(".App")
+	byteLitDotDevice = []byte(".Device")
+	byteLitDotGeo = []byte(".Geo")
+	byteLitDotImp = []byte(".Imp")
+	byteLitDotMetadata = []byte(".Metadata")
+	byteLitDotPublisher = []byte(".Publisher")
+	byteLitDotSegments = []byte(".Segments")
+	byteLitDotSite = []byte(".Site")
+	byteLitAdm = []byte("Adm")
+	byteLitApp = []byte("App")
+	byteLitAt = []byte("At")
+	byteLitAuctionid = []byte("Auctionid")
+	byteLitBattr = []byte("Battr")
+	byteLitBidfloor = []byte("Bidfloor")
+	byteLitBundle = []byte("Bundle")
+	byteLitCat = []byte("Cat")
+	byteLitCountry = []byte("Country")
+	byteLitCur = []byte("Cur")
+	byteLitDevice = []byte("Device")
+	byteLitDistributionchannelOneof = []byte("DistributionchannelOneof")
+	byteLitDomain = []byte("Domain")
+	byteLitExp = []byte("Exp")
+	byteLitExt = []byte("Ext")
+	byteLitGeo = []byte("Geo")
+	byteLitId = []byte("Id")
+	byteLitImp = []byte("Imp")
+	byteLitKeywords = []byte("Keywords")
+	byteLitLat = []byte("Lat")
+	byteLitLon = []byte("Lon")
+	byteLitMetadata = []byte("Metadata")
+	byteLitPaid = []byte("Paid")
+	byteLitPublisher = []byte("Publisher")
+	byteLitRequest = []byte("Request")
+	byteLitRequest_App = []byte("Request_App")
+	byteLitRequest_Site = []byte("Request_Site")
+	byteLitSecure = []byte("Secure")
+	byteLitSegment = []byte("Segment")
+	byteLitSegments = []byte("Segments")
+	byteLitSite = []byte("Site")
+	byteLitTest = []byte("Test")
+	byteLitTimestamp = []byte("Timestamp")
+	byteLitTmax = []byte("Tmax")
+	byteLitUa = []byte("Ua")
+	byteLitVal = []byte("Val")
+	byteLitValue = []byte("Value")
+)

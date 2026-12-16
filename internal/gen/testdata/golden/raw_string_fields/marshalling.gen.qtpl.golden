@@ -1,0 +1,321 @@
+{% stripspace %}
+{% import (
+"log"
+) %}
+
+	{% func appJSON(d *App, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Bundle) != 0 && mask.In("App.Bundle") %}
+			{% if comma %} , {% endif %}
+			"bundle":{%q= d.Bundle %}
+			{% code comma = true %}
+		{% endif %}
+{% if mask.In("App.Paid") %}
+			{% if comma %} , {% endif %}
+			"paid":{% if d.Paid %} true {% else %} false {% endif %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func deviceJSON(d *Device, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Ua) != 0 && mask.In("Device.Ua") %}
+			{% if comma %} , {% endif %}
+			"ua":{%q= d.Ua %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Geo != nil && mask.In("Device.Geo") %}
+			{% if comma %} , {% endif %}
+			"geo":{%= geoJSON(d.Geo, mask) %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Ext) != 0 && mask.In("Device.Ext") %}
+			{% if comma %} , {% endif %}
+			"ext":{% code totaldExt := len(d.Ext) %}
+			[
+				{% for i, v := range d.Ext %}
+					{%dul= uint64(v) %}
+					{% if i + 1 < totaldExt %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Segments) != 0 && mask.In("Device.Segments") %}
+			{% if comma %} , {% endif %}
+			"segments":{
+				{% code
+                    totaldSegments := len(d.Segments)
+                    i := 0
+                %}
+				{% for k, v := range d.Segments %}
+					"{%d= int(k) %}":{%= segmentJSON(v, mask) %}
+					{% code i++ %}
+					{% if i < totaldSegments %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Val != nil && mask.In("Device.Val") %}
+			{% if comma %} , {% endif %}
+			"val":
+			{% code
+				extB, err := d.Val.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal d.Val %v. Err: %s\n", d.Val, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func geoJSON(d *Geo, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if d.Lat != 0 && mask.In("Geo.Lat") %}
+			{% if comma %} , {% endif %}
+			"lat":{%f= float64(d.Lat) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Lon != 0 && mask.In("Geo.Lon") %}
+			{% if comma %} , {% endif %}
+			"lon":{%f= float64(d.Lon) %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Country) != 0 && mask.In("Geo.Country") %}
+			{% if comma %} , {% endif %}
+			"country":{%q= d.Country %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func impJSON(d *Imp, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Imp.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Bidfloor != 0 && mask.In("Imp.Bidfloor") %}
+			{% if comma %} , {% endif %}
+			"bidfloor":{%f= float64(d.Bidfloor) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Secure != 0 && mask.In("Imp.Secure") %}
+			{% if comma %} , {% endif %}
+			"secure":{%d= int(d.Secure) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Exp != 0 && mask.In("Imp.Exp") %}
+			{% if comma %} , {% endif %}
+			"exp":{%d= int(d.Exp) %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Adm) != 0 && mask.In("Imp.Adm") %}
+			{% if comma %} , {% endif %}
+			"adm":"{%s= d.Adm %}"
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Ext) != 0 && mask.In("Imp.Ext") %}
+			{% if comma %} , {% endif %}
+			"ext":{% code totaldExt := len(d.Ext) %}
+			[
+				{% for i, v := range d.Ext %}
+					{%dul= uint64(v) %}
+					{% if i + 1 < totaldExt %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Battr) != 0 && mask.In("Imp.Battr") %}
+			{% if comma %} , {% endif %}
+			"battr":{% code totaldBattr := len(d.Battr) %}
+			[
+				{% for i, v := range d.Battr %}
+					{%d= int(v) %}
+					{% if i + 1 < totaldBattr %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Keywords) != 0 && mask.In("Imp.Keywords") %}
+			{% if comma %} , {% endif %}
+			"keywords":{
+				{% code
+                    totaldKeywords := len(d.Keywords)
+                    i := 0
+                %}
+				{% for k, v := range d.Keywords %}
+					{%q= k %}:{%q= v %}
+					{% code i++ %}
+					{% if i < totaldKeywords %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Metadata != nil && mask.In("Imp.Metadata") %}
+			{% if comma %} , {% endif %}
+			"metadata":
+			{% code
+				extB, err := d.Metadata.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal d.Metadata %v. Err: %s\n", d.Metadata, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func publisherJSON(d *Publisher, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Publisher.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Cat) != 0 && mask.In("Publisher.Cat") %}
+			{% if comma %} , {% endif %}
+			"cat":{% code totaldCat := len(d.Cat) %}
+			[
+				{% for i, v := range d.Cat %}
+					{%q= v %}
+					{% if i + 1 < totaldCat %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func requestJSON(d *Request, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Request.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if mask.In("Request.Test") %}
+			{% if comma %} , {% endif %}
+			"test":{% if d.Test %} true {% else %} false {% endif %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Tmax != 0 && mask.In("Request.Tmax") %}
+			{% if comma %} , {% endif %}
+			"tmax":{%d= int(d.Tmax) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Timestamp != 0 && mask.In("Request.Timestamp") %}
+			{% if comma %} , {% endif %}
+			"timestamp":{%d= int(d.Timestamp) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Auctionid != 0 && mask.In("Request.Auctionid") %}
+			{% if comma %} , {% endif %}
+			"auctionid":{%dul= uint64(d.Auctionid) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.At != 0 && mask.In("Request.At") %}
+			{% if comma %} , {% endif %}
+			"at":{%d= int(d.At) %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Cur) != 0 && mask.In("Request.Cur") %}
+			{% if comma %} , {% endif %}
+			"cur":{% code totaldCur := len(d.Cur) %}
+			[
+				{% for i, v := range d.Cur %}
+					{%q= v %}
+					{% if i + 1 < totaldCur %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Imp) != 0 && mask.In("Request.Imp") %}
+			{% if comma %} , {% endif %}
+			"imp":{% code totaldImp := len(d.Imp) %}
+			[
+				{% for i, v := range d.Imp %}
+					{%= impJSON(v, mask) %}
+					{% if i + 1 < totaldImp %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if d.Device != nil && mask.In("Request.Device") %}
+			{% if comma %} , {% endif %}
+			"device":{%= deviceJSON(d.Device, mask) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.DistributionchannelOneof != nil && mask.In("Request.DistributionchannelOneof") %}{% if v0, ok := d.DistributionchannelOneof.(*Request_App); ok %}{% code d := v0 %}
+				{% if mask.In("Request_App.App") %}{% if d.App != nil %}{% if comma %} , {% endif %}"app":{%= appJSON(d.App, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% elseif v1, ok := d.DistributionchannelOneof.(*Request_Site); ok %}{% code d := v1 %}
+				{% if mask.In("Request_Site.Site") %}{% if d.Site != nil %}{% if comma %} , {% endif %}"site":{%= siteJSON(d.Site, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.DistributionchannelOneof, omitting it. Value: %+v", d.DistributionchannelOneof) %}
+			{% endif %}{% endif %}
+	}
+	{% endfunc %}
+
+	{% func request_AppJSON(d *Request_App, mask FieldsMask) %}
+		{% if mask.In("Request_App.App") %}{% if d.App != nil %}"app":{%= appJSON(d.App, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func request_SiteJSON(d *Request_Site, mask FieldsMask) %}
+		{% if mask.In("Request_Site.Site") %}{% if d.Site != nil %}"site":{%= siteJSON(d.Site, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func segmentJSON(d *Segment, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Segment.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Value) != 0 && mask.In("Segment.Value") %}
+			{% if comma %} , {% endif %}
+			"value":{%q= d.Value %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func siteJSON(d *Site, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Site.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Domain) != 0 && mask.In("Site.Domain") %}
+			{% if comma %} , {% endif %}
+			"domain":{%q= d.Domain %}
+			{% code comma = true %}
+		{% endif %}
+{% if mask.In("Site.Publisher") %}
+			{% if comma %} , {% endif %}
+			"publisher":{%= publisherJSON(&d.Publisher, mask) %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+
+{% endstripspace %}
