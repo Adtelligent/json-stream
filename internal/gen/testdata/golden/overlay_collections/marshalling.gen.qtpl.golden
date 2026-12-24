@@ -1,0 +1,408 @@
+{% stripspace %}
+{% import (
+"log"
+) %}
+
+	{% func holderJSON(d *Holder, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.ItemByUint32) != 0 && mask.In("Holder.ItemByUint32") %}
+			{% if comma %} , {% endif %}
+			"itembyuint32":{
+				{% code
+                    totaldItemByUint32 := len(d.ItemByUint32)
+                    i := 0
+                %}
+				{% for k, v := range d.ItemByUint32 %}
+					"{%dul= uint64(k) %}":{%= itemJSON(v, mask) %}
+					{% code i++ %}
+					{% if i < totaldItemByUint32 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.CountByUint32) != 0 && mask.In("Holder.CountByUint32") %}
+			{% if comma %} , {% endif %}
+			"countbyuint32":{
+				{% code
+                    totaldCountByUint32 := len(d.CountByUint32)
+                    i := 0
+                %}
+				{% for k, v := range d.CountByUint32 %}
+					"{%dul= uint64(k) %}":{%d= int(v) %}
+					{% code i++ %}
+					{% if i < totaldCountByUint32 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.NameByUint64) != 0 && mask.In("Holder.NameByUint64") %}
+			{% if comma %} , {% endif %}
+			"namebyuint64":{
+				{% code
+                    totaldNameByUint64 := len(d.NameByUint64)
+                    i := 0
+                %}
+				{% for k, v := range d.NameByUint64 %}
+					"{%dul= uint64(k) %}":{%q= v %}
+					{% code i++ %}
+					{% if i < totaldNameByUint64 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Values) != 0 && mask.In("Holder.Values") %}
+			{% if comma %} , {% endif %}
+			"values":{% code totaldValues := len(d.Values) %}
+			[
+				{% for i, v := range d.Values %}
+					{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% if i + 1 < totaldValues %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Structs) != 0 && mask.In("Holder.Structs") %}
+			{% if comma %} , {% endif %}
+			"structs":{% code totaldStructs := len(d.Structs) %}
+			[
+				{% for i, v := range d.Structs %}
+					{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% if i + 1 < totaldStructs %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.ValueByName) != 0 && mask.In("Holder.ValueByName") %}
+			{% if comma %} , {% endif %}
+			"valuebyname":{
+				{% code
+                    totaldValueByName := len(d.ValueByName)
+                    i := 0
+                %}
+				{% for k, v := range d.ValueByName %}
+					{%q= k %}:{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% code i++ %}
+					{% if i < totaldValueByName %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.StructByName) != 0 && mask.In("Holder.StructByName") %}
+			{% if comma %} , {% endif %}
+			"structbyname":{
+				{% code
+                    totaldStructByName := len(d.StructByName)
+                    i := 0
+                %}
+				{% for k, v := range d.StructByName %}
+					{%q= k %}:{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% code i++ %}
+					{% if i < totaldStructByName %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.NameByFlag) != 0 && mask.In("Holder.NameByFlag") %}
+			{% if comma %} , {% endif %}
+			"namebyflag":{
+				{% code
+                    totaldNameByFlag := len(d.NameByFlag)
+                    i := 0
+                %}
+				{% for k, v := range d.NameByFlag %}
+					"{% if k %} true {% else %} false {% endif %}":{%q= v %}
+					{% code i++ %}
+					{% if i < totaldNameByFlag %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.ItemByFlag) != 0 && mask.In("Holder.ItemByFlag") %}
+			{% if comma %} , {% endif %}
+			"itembyflag":{
+				{% code
+                    totaldItemByFlag := len(d.ItemByFlag)
+                    i := 0
+                %}
+				{% for k, v := range d.ItemByFlag %}
+					"{% if k %} true {% else %} false {% endif %}":{%= itemJSON(v, mask) %}
+					{% code i++ %}
+					{% if i < totaldItemByFlag %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.CountByInt32) != 0 && mask.In("Holder.CountByInt32") %}
+			{% if comma %} , {% endif %}
+			"countbyint32":{
+				{% code
+                    totaldCountByInt32 := len(d.CountByInt32)
+                    i := 0
+                %}
+				{% for k, v := range d.CountByInt32 %}
+					"{%d= int(k) %}":{%d= int(v) %}
+					{% code i++ %}
+					{% if i < totaldCountByInt32 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func holderJSONWithOverlay(d *Holder, overlay Overlay, index int, path []byte) %}
+		{
+		{% code comma := false %}
+{% code fItemByUint32 := overlaid(overlay, index, path, "ItemByUint32", d.ItemByUint32) %}
+{% if len(fItemByUint32) != 0 %}
+			{% if comma %} , {% endif %}
+			"itembyuint32":{% code fItemByUint32Path := append(path, ".ItemByUint32"...) %}{% code fItemByUint32Touched := overlay.Touched(index, fItemByUint32Path) %}{
+				{% code
+                    totalfItemByUint32 := len(fItemByUint32)
+                    i := 0
+                %}
+				{% for k, v := range fItemByUint32 %}
+					"{%dul= uint64(k) %}":{% if fItemByUint32Touched %}{%= itemJSONWithOverlay(v, overlay, index, fItemByUint32Path) %}{% else %}{%= itemJSON(v, FieldsMasksZero) %}{% endif %}
+					{% code i++ %}
+					{% if i < totalfItemByUint32 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fCountByUint32 := overlaid(overlay, index, path, "CountByUint32", d.CountByUint32) %}
+{% if len(fCountByUint32) != 0 %}
+			{% if comma %} , {% endif %}
+			"countbyuint32":{
+				{% code
+                    totalfCountByUint32 := len(fCountByUint32)
+                    i := 0
+                %}
+				{% for k, v := range fCountByUint32 %}
+					"{%dul= uint64(k) %}":{%d= int(v) %}
+					{% code i++ %}
+					{% if i < totalfCountByUint32 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fNameByUint64 := overlaid(overlay, index, path, "NameByUint64", d.NameByUint64) %}
+{% if len(fNameByUint64) != 0 %}
+			{% if comma %} , {% endif %}
+			"namebyuint64":{
+				{% code
+                    totalfNameByUint64 := len(fNameByUint64)
+                    i := 0
+                %}
+				{% for k, v := range fNameByUint64 %}
+					"{%dul= uint64(k) %}":{%q= v %}
+					{% code i++ %}
+					{% if i < totalfNameByUint64 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fValues := overlaid(overlay, index, path, "Values", d.Values) %}
+{% if len(fValues) != 0 %}
+			{% if comma %} , {% endif %}
+			"values":{% code totalfValues := len(fValues) %}
+			[
+				{% for i, v := range fValues %}
+					{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% if i + 1 < totalfValues %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% code fStructs := overlaid(overlay, index, path, "Structs", d.Structs) %}
+{% if len(fStructs) != 0 %}
+			{% if comma %} , {% endif %}
+			"structs":{% code totalfStructs := len(fStructs) %}
+			[
+				{% for i, v := range fStructs %}
+					{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% if i + 1 < totalfStructs %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+{% code fValueByName := overlaid(overlay, index, path, "ValueByName", d.ValueByName) %}
+{% if len(fValueByName) != 0 %}
+			{% if comma %} , {% endif %}
+			"valuebyname":{
+				{% code
+                    totalfValueByName := len(fValueByName)
+                    i := 0
+                %}
+				{% for k, v := range fValueByName %}
+					{%q= k %}:{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% code i++ %}
+					{% if i < totalfValueByName %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fStructByName := overlaid(overlay, index, path, "StructByName", d.StructByName) %}
+{% if len(fStructByName) != 0 %}
+			{% if comma %} , {% endif %}
+			"structbyname":{
+				{% code
+                    totalfStructByName := len(fStructByName)
+                    i := 0
+                %}
+				{% for k, v := range fStructByName %}
+					{%q= k %}:{% if v == nil %}null{% else %}
+			{% code
+				extB, err := v.MarshalJSON()
+				if err != nil {
+					log.Printf("cant marshal v %v. Err: %s\n", v, err)
+				}
+			%}
+			{%z= extB %}
+			{% code comma = true %}
+{% endif %}
+					{% code i++ %}
+					{% if i < totalfStructByName %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fNameByFlag := overlaid(overlay, index, path, "NameByFlag", d.NameByFlag) %}
+{% if len(fNameByFlag) != 0 %}
+			{% if comma %} , {% endif %}
+			"namebyflag":{
+				{% code
+                    totalfNameByFlag := len(fNameByFlag)
+                    i := 0
+                %}
+				{% for k, v := range fNameByFlag %}
+					"{% if k %} true {% else %} false {% endif %}":{%q= v %}
+					{% code i++ %}
+					{% if i < totalfNameByFlag %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fItemByFlag := overlaid(overlay, index, path, "ItemByFlag", d.ItemByFlag) %}
+{% if len(fItemByFlag) != 0 %}
+			{% if comma %} , {% endif %}
+			"itembyflag":{% code fItemByFlagPath := append(path, ".ItemByFlag"...) %}{% code fItemByFlagTouched := overlay.Touched(index, fItemByFlagPath) %}{
+				{% code
+                    totalfItemByFlag := len(fItemByFlag)
+                    i := 0
+                %}
+				{% for k, v := range fItemByFlag %}
+					"{% if k %} true {% else %} false {% endif %}":{% if fItemByFlagTouched %}{%= itemJSONWithOverlay(v, overlay, index, fItemByFlagPath) %}{% else %}{%= itemJSON(v, FieldsMasksZero) %}{% endif %}
+					{% code i++ %}
+					{% if i < totalfItemByFlag %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+{% code fCountByInt32 := overlaid(overlay, index, path, "CountByInt32", d.CountByInt32) %}
+{% if len(fCountByInt32) != 0 %}
+			{% if comma %} , {% endif %}
+			"countbyint32":{
+				{% code
+                    totalfCountByInt32 := len(fCountByInt32)
+                    i := 0
+                %}
+				{% for k, v := range fCountByInt32 %}
+					"{%d= int(k) %}":{%d= int(v) %}
+					{% code i++ %}
+					{% if i < totalfCountByInt32 %} , {% endif %}
+				{% endfor %}
+			}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func itemJSON(d *Item, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Item.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func itemJSONWithOverlay(d *Item, overlay Overlay, index int, path []byte) %}
+		{
+		{% code comma := false %}
+{% code fId := overlaid(overlay, index, path, "Id", d.Id) %}
+{% if len(fId) != 0 %}
+			{% if comma %} , {% endif %}
+			"id":{%q= fId %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+
+{% endstripspace %}
