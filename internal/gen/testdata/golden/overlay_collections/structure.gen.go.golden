@@ -1,0 +1,1117 @@
+
+package fixture
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"reflect"
+	"strconv"
+	"sync"
+	"unsafe"
+
+	"github.com/golang/protobuf/proto"
+	structpb "github.com/golang/protobuf/ptypes/struct"
+)
+
+var DefaultFieldsRedefiner = &NoOpFieldRedefiner{}
+
+// RedefineResult tells the copy what a FieldRedefiner did with a field.
+//
+// A plain bool cannot express this: for an ordinary field "I wrote a replacement"
+// and "leave this out" have the same effect, but for a member of a oneof they do
+// not. Setting it means the copy has to wrap the new value back into the oneof,
+// while dropping it means leaving the oneof empty, and the copy cannot tell those
+// apart from a single bool.
+type RedefineResult uint8
+
+const (
+	// RedefineKeep means the redefiner did not touch dst, so the field is copied
+	// from src as usual.
+	RedefineKeep RedefineResult = iota
+	// RedefineSet means the redefiner wrote a replacement value into dst.
+	RedefineSet
+	// RedefineDrop means the field must be left at its zero value.
+	RedefineDrop
+)
+
+// FieldRedefiner redefines a field's value while a message is being copied.
+// Parameters:
+//   - typ: A type string, for example "BidRequest_Device_UserAgent.Browsers".
+//     It encodes both the structure name and the field name (see GetType).
+//   - path: The path from the main object to the target object, e.g., "BidRequest.Device.Sua".
+//   - field: The field name within the structure, e.g., "Browsers".
+//   - src: Pointer to the source value.
+//   - dst: Pointer to the destination value.
+//
+// Write to dst only when returning RedefineSet.
+//
+// path and field are read-only, and must not be retained past the call. field is a
+// shared slice created once at package initialisation — writing through it corrupts
+// every later call in the process — and path is a slice of a pooled buffer the copy
+// reuses and overwrites as it descends. Copy either one if you need it afterwards.
+type FieldRedefiner interface {
+	Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult
+}
+
+// SubtreeSharer lets a copy skip whole subtrees the redefiner will not touch.
+//
+// A FieldRedefiner is asked about one field at a time, so the copy has no way to
+// know that nothing under BidRequest.Device will be redefined and clones the entire
+// subtree to find out. A redefiner driven by a set of rules does know, and answering
+// here lets the copy share those subtrees with the source instead: for a rule set
+// that only rewrites imp.bidfloor, that is the difference between cloning the whole
+// request and cloning three impressions.
+//
+// Implementing it is optional; a redefiner that does not is treated as touching
+// everything, which is what Copy and CopyFrom rely on to stay deep copies.
+//
+// Shared subtrees alias the source. A copy produced this way must be treated as
+// read-only below the fields the rules touch — mutating it changes the original and
+// every other copy taken from it.
+type SubtreeSharer interface {
+	// SubtreeTouched reports whether any field at or below path+field may be
+	// redefined. It must be conservative: returning true always is correct, and
+	// returning false for a subtree that is then redefined silently corrupts the
+	// source.
+	SubtreeTouched(path, field []byte) bool
+}
+
+// shareSubtree reports whether the copy may alias this subtree instead of cloning it.
+func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
+	sharer, ok := redefiner.(SubtreeSharer)
+	return ok && !sharer.SubtreeTouched(path, field)
+}
+
+type NoOpFieldRedefiner struct{}
+
+func (m *NoOpFieldRedefiner) Redefine(typ string, path, field []byte, src unsafe.Pointer, dst unsafe.Pointer) RedefineResult {
+	return RedefineKeep
+}
+
+// FieldModifier defines in-place field modification operations.
+//
+// As with FieldRedefiner, path and field are read-only and must not be retained past
+// the call: field is shared across every call in the process, and path is a slice of
+// a pooled buffer that is overwritten as the walk descends.
+type FieldModifier interface {
+	// Keep returns true if field should be kept, false if it should be zeroed
+	Keep(path, field []byte) bool
+}
+
+// ZeroValue sets field to zero value based on its type
+func ZeroValue(ptr unsafe.Pointer, typ reflect.Type) {
+	if typ == nil {
+		return
+	}
+	switch typ.Kind() {
+	case reflect.Ptr, reflect.Map:
+		// One word each, so clearing the pointer is the whole value.
+		*(*unsafe.Pointer)(ptr) = nil
+	case reflect.Slice, reflect.Interface, reflect.Struct:
+		// These are several words wide. A slice is data, len and cap; clearing only
+		// the data pointer left a slice that reported its old length over nil
+		// memory, so reading it crashed. An interface is a type word and a data
+		// word. Let reflect write the whole zero value rather than guess at the
+		// layout.
+		reflect.NewAt(typ, ptr).Elem().SetZero()
+	case reflect.String:
+		*(*string)(ptr) = ""
+	case reflect.Bool:
+		*(*bool)(ptr) = false
+	case reflect.Int:
+		*(*int)(ptr) = 0
+	case reflect.Int8:
+		*(*int8)(ptr) = 0
+	case reflect.Int16:
+		*(*int16)(ptr) = 0
+	case reflect.Int32:
+		*(*int32)(ptr) = 0
+	case reflect.Int64:
+		*(*int64)(ptr) = 0
+	case reflect.Uint:
+		*(*uint)(ptr) = 0
+	case reflect.Uint8:
+		*(*uint8)(ptr) = 0
+	case reflect.Uint16:
+		*(*uint16)(ptr) = 0
+	case reflect.Uint32:
+		*(*uint32)(ptr) = 0
+	case reflect.Uint64:
+		*(*uint64)(ptr) = 0
+	case reflect.Float32:
+		*(*float32)(ptr) = 0
+	case reflect.Float64:
+		*(*float64)(ptr) = 0
+	}
+}
+
+// filterStructpbStruct filters structpb.Struct fields in-place
+func filterStructpbStruct(s *structpb.Struct, modifier FieldModifier, basePath []byte) {
+	if s == nil || s.Fields == nil {
+		return
+	}
+	for key := range s.Fields {
+		keyBytes := []byte(key)
+		if !modifier.Keep(basePath, keyBytes) {
+			delete(s.Fields, key)
+			continue
+		}
+		// Recursive filtering for nested structs
+		if val := s.Fields[key]; val != nil {
+			if nested := val.GetStructValue(); nested != nil {
+				nestedPath := append(basePath, byteLitDot...)
+				nestedPath = append(nestedPath, keyBytes...)
+				filterStructpbStruct(nested, modifier, nestedPath)
+			}
+		}
+	}
+}
+
+// capSliceBytePool is the initial capacity of the pooled path buffers.
+//
+// This used to be a flag.Uint registered at package level. A generated library must
+// not put flags in the global flag set: the value leaks into the command line of
+// every importing binary, and since every package generated by json-stream used the
+// same flag name, a binary importing two of them panicked at startup with
+// "flag redefined: capSliceBytePool". Callers that need a different size can set it
+// from their own configuration before serving.
+var capSliceBytePool uint = 1024
+
+// SetSliceBytePoolCapacity sets the initial capacity of the pooled path buffers. Call
+// it during start-up, before any copy or marshal operation; buffers already in the
+// pool keep their previous capacity.
+func SetSliceBytePoolCapacity(capacity uint) {
+	capSliceBytePool = capacity
+}
+
+var sliceBytePool = sync.Pool{
+	New: func() interface{} {
+		return make([]byte, 0, capSliceBytePool)
+	},
+}
+
+func getSliceByte() []byte {
+	return sliceBytePool.Get().([]byte)
+}
+
+func putSliceByte(slice []byte) {
+	sliceBytePool.Put(slice[:0])
+}
+
+var FieldsMasksZero *FieldsLimiter
+
+// FieldsMask is an interface that controls which fields are included during JSON marshaling.
+// Parameters:
+// - path: A path string identifying the field, e.g., "BidRequest.Device.Ip".
+//         The format follows the structure: "{StructName}.{FieldName}" or nested paths.
+// The In method should return true if the field should be included in the output;
+// if false, the field will be omitted from the JSON.
+type FieldsMask interface {
+	In(path string) bool
+}
+
+type FieldsLimiter struct {
+	Fields map[string]struct{}
+}
+
+func (m *FieldsLimiter) In(path string) bool {
+	if m == nil {
+		return true
+	}
+
+	_, ok := m.Fields[path]
+	return ok
+}
+
+type FieldsScanner struct {
+	Fields map[string]struct{}
+}
+
+func (m *FieldsScanner) In(path string) bool {
+	if m.Fields == nil {
+		m.Fields = make(map[string]struct{})
+	}
+	m.Fields[path] = struct{}{}
+	return true
+}
+
+var fieldTypeMap = map[string]reflect.Type{
+	"Holder.ItemByUint32": reflect.TypeOf(Holder{}.ItemByUint32),
+	"Holder.CountByUint32": reflect.TypeOf(Holder{}.CountByUint32),
+	"Holder.NameByUint64": reflect.TypeOf(Holder{}.NameByUint64),
+	"Holder.Values": reflect.TypeOf(Holder{}.Values),
+	"Holder.Structs": reflect.TypeOf(Holder{}.Structs),
+	"Holder.ValueByName": reflect.TypeOf(Holder{}.ValueByName),
+	"Holder.StructByName": reflect.TypeOf(Holder{}.StructByName),
+	"Holder.NameByFlag": reflect.TypeOf(Holder{}.NameByFlag),
+	"Holder.ItemByFlag": reflect.TypeOf(Holder{}.ItemByFlag),
+	"Holder.CountByInt32": reflect.TypeOf(Holder{}.CountByInt32),
+	"Item.Id": reflect.TypeOf(Item{}.Id),
+}
+func GetType(path string) reflect.Type {
+	return fieldTypeMap[path]
+}
+// OneofVariants lists, for every message field that holds a oneof, the concrete
+// wrappers it can contain. The key is "Message.Field", e.g.
+// "BidRequest.DistributionchannelOneof".
+//
+// A oneof is an interface field, and its implementors cannot be enumerated at run
+// time because the interface is unexported. A walk over the schema therefore stops
+// at a oneof unless it fills the field first, which is what this table is for.
+var OneofVariants = map[string][]func() any{}
+
+// OverlayAction is what an Overlay does with a field.
+type OverlayAction uint8
+
+const (
+	// OverlayKeep means the field is written as it is.
+	OverlayKeep OverlayAction = iota
+	// OverlayDrop means the field is written as if it was not set.
+	OverlayDrop
+	// OverlaySet means the replacement value is written.
+	OverlaySet
+)
+
+// Overlay changes a message while it is serialised, see WriteJSONWithOverlay.
+//
+// A field is named by its path, e.g. "BidRequest.Device.Geo.Country", so the same message
+// in two places is told apart. index is -1, except inside the elements of an indexed list:
+// there it is the position of the element, and the path starts anew from the type of the
+// element, e.g. "BidRequest_Imp.Bidfloor". The elements of other lists share one path.
+//
+// path is only valid during the call and must not be modified. One Overlay may be asked
+// from several goroutines at once if it is used to serialise from several.
+type Overlay interface {
+	// Touched reports whether the message or list at path, or anything below it, may
+	// change. When it does not, everything below is written without further questions.
+	Touched(index int, path []byte) bool
+
+	// Lookup returns what to do with the field at path. It is asked before the field is
+	// checked for being set, so OverlaySet can fill a field the message does not have. It
+	// is not asked about anything inside a message that is not set or was dropped.
+	//
+	// For OverlaySet the pointer leads to a value of the type of the field: for Tmax *int32
+	// it is a **int32. The value is only read. For an element of an indexed list only
+	// OverlayDrop has an effect.
+	Lookup(index int, path []byte) (OverlayAction, unsafe.Pointer)
+}
+
+// overlayPathPool holds pointers, as putting a slice into a pool allocates.
+var overlayPathPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 0, capSliceBytePool)
+		return &buf
+	},
+}
+
+// overlaid returns the value to write for a field: its own, a replacement, or the zero
+// value for a dropped field.
+func overlaid[T any](overlay Overlay, index int, path []byte, field string, value T) T {
+	value, _ = overlaidMember(overlay, index, path, field, value)
+	return value
+}
+
+// overlaidMember is overlaid for the member of a oneof, where dropped differs from zero.
+func overlaidMember[T any](overlay Overlay, index int, path []byte, field string, value T) (T, bool) {
+	path = append(path, '.')
+	action, replacement := overlay.Lookup(index, append(path, field...))
+	switch action {
+	case OverlayDrop:
+		var zero T
+		return zero, false
+	case OverlaySet:
+		return *(*T)(replacement), true
+	}
+	return value, true
+}
+
+func (src *Holder) copy(redefiner FieldRedefiner, wildcardPath []byte) *Holder {
+    dst := AcquireHolder()
+	if redefiner.Redefine("Holder.ItemByUint32", wildcardPath, byteLitItemByUint32, unsafe.Pointer(&src.ItemByUint32), unsafe.Pointer(&dst.ItemByUint32)) == RedefineKeep {
+		if len(src.ItemByUint32) == 0 {
+			if len(dst.ItemByUint32) != 0 {
+				dst.ItemByUint32 = make(map[uint32]*Item, len(dst.ItemByUint32))
+			}
+		} else {
+			dst.ItemByUint32 = make(map[uint32]*Item, len(src.ItemByUint32))
+			for k, v := range src.ItemByUint32 {
+				if v == nil {
+					dst.ItemByUint32[k] = nil
+				} else {
+					dst.ItemByUint32[k] = v.copy(redefiner, append(wildcardPath, byteLitDotItemByUint32...))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.CountByUint32", wildcardPath, byteLitCountByUint32, unsafe.Pointer(&src.CountByUint32), unsafe.Pointer(&dst.CountByUint32)) == RedefineKeep {
+		if len(src.CountByUint32) == 0 {
+			if len(dst.CountByUint32) != 0 {
+				dst.CountByUint32 = make(map[uint32]int32, len(dst.CountByUint32))
+			}
+		} else {
+			dst.CountByUint32 = make(map[uint32]int32, len(src.CountByUint32))
+
+			for k, v := range src.CountByUint32 {
+				dst.CountByUint32[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.NameByUint64", wildcardPath, byteLitNameByUint64, unsafe.Pointer(&src.NameByUint64), unsafe.Pointer(&dst.NameByUint64)) == RedefineKeep {
+		if len(src.NameByUint64) == 0 {
+			if len(dst.NameByUint64) != 0 {
+				dst.NameByUint64 = make(map[uint64]string, len(dst.NameByUint64))
+			}
+		} else {
+			dst.NameByUint64 = make(map[uint64]string, len(src.NameByUint64))
+
+			for k, v := range src.NameByUint64 {
+				dst.NameByUint64[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.Values", wildcardPath, byteLitValues, unsafe.Pointer(&src.Values), unsafe.Pointer(&dst.Values)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitValues) {
+			dst.Values = src.Values
+		} else {
+			dst.Values = dst.Values[:0]
+			for _, d := range src.Values {
+				if d == nil {
+					dst.Values = append(dst.Values, nil)
+				} else {
+					dst.Values = append(dst.Values, proto.Clone(d).(*structpb.Value))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.Structs", wildcardPath, byteLitStructs, unsafe.Pointer(&src.Structs), unsafe.Pointer(&dst.Structs)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitStructs) {
+			dst.Structs = src.Structs
+		} else {
+			dst.Structs = dst.Structs[:0]
+			for _, d := range src.Structs {
+				if d == nil {
+					dst.Structs = append(dst.Structs, nil)
+				} else {
+					dst.Structs = append(dst.Structs, proto.Clone(d).(*structpb.Struct))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.ValueByName", wildcardPath, byteLitValueByName, unsafe.Pointer(&src.ValueByName), unsafe.Pointer(&dst.ValueByName)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitValueByName) {
+			dst.ValueByName = src.ValueByName
+		} else {
+			if len(src.ValueByName) == 0 {
+				if len(dst.ValueByName) != 0 {
+					dst.ValueByName = make(map[string]*structpb.Value, len(dst.ValueByName))
+				}
+			} else {
+				dst.ValueByName = make(map[string]*structpb.Value, len(src.ValueByName))
+				for k, v := range src.ValueByName {
+					if v == nil {
+						dst.ValueByName[k] = nil
+					} else {
+						dst.ValueByName[k] = proto.Clone(v).(*structpb.Value)
+					}
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.StructByName", wildcardPath, byteLitStructByName, unsafe.Pointer(&src.StructByName), unsafe.Pointer(&dst.StructByName)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitStructByName) {
+			dst.StructByName = src.StructByName
+		} else {
+			if len(src.StructByName) == 0 {
+				if len(dst.StructByName) != 0 {
+					dst.StructByName = make(map[string]*structpb.Struct, len(dst.StructByName))
+				}
+			} else {
+				dst.StructByName = make(map[string]*structpb.Struct, len(src.StructByName))
+				for k, v := range src.StructByName {
+					if v == nil {
+						dst.StructByName[k] = nil
+					} else {
+						dst.StructByName[k] = proto.Clone(v).(*structpb.Struct)
+					}
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.NameByFlag", wildcardPath, byteLitNameByFlag, unsafe.Pointer(&src.NameByFlag), unsafe.Pointer(&dst.NameByFlag)) == RedefineKeep {
+		if len(src.NameByFlag) == 0 {
+			if len(dst.NameByFlag) != 0 {
+				dst.NameByFlag = make(map[bool]string, len(dst.NameByFlag))
+			}
+		} else {
+			dst.NameByFlag = make(map[bool]string, len(src.NameByFlag))
+
+			for k, v := range src.NameByFlag {
+				dst.NameByFlag[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.ItemByFlag", wildcardPath, byteLitItemByFlag, unsafe.Pointer(&src.ItemByFlag), unsafe.Pointer(&dst.ItemByFlag)) == RedefineKeep {
+		if len(src.ItemByFlag) == 0 {
+			if len(dst.ItemByFlag) != 0 {
+				dst.ItemByFlag = make(map[bool]*Item, len(dst.ItemByFlag))
+			}
+		} else {
+			dst.ItemByFlag = make(map[bool]*Item, len(src.ItemByFlag))
+			for k, v := range src.ItemByFlag {
+				if v == nil {
+					dst.ItemByFlag[k] = nil
+				} else {
+					dst.ItemByFlag[k] = v.copy(redefiner, append(wildcardPath, byteLitDotItemByFlag...))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.CountByInt32", wildcardPath, byteLitCountByInt32, unsafe.Pointer(&src.CountByInt32), unsafe.Pointer(&dst.CountByInt32)) == RedefineKeep {
+		if len(src.CountByInt32) == 0 {
+			if len(dst.CountByInt32) != 0 {
+				dst.CountByInt32 = make(map[int32]int32, len(dst.CountByInt32))
+			}
+		} else {
+			dst.CountByInt32 = make(map[int32]int32, len(src.CountByInt32))
+
+			for k, v := range src.CountByInt32 {
+				dst.CountByInt32[k] = v
+			}
+		}
+	}
+
+    return dst
+}
+
+func (src *Holder) Copy() *Holder {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitHolder...))
+}
+
+func (dst *Holder) CopyFrom(src *Holder) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitHolder...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Holder.ItemByUint32", wildcardPath, byteLitItemByUint32, unsafe.Pointer(&src.ItemByUint32), unsafe.Pointer(&dst.ItemByUint32)) == RedefineKeep {
+		if len(src.ItemByUint32) == 0 {
+			if len(dst.ItemByUint32) != 0 {
+				dst.ItemByUint32 = make(map[uint32]*Item, len(dst.ItemByUint32))
+			}
+		} else {
+			dst.ItemByUint32 = make(map[uint32]*Item, len(src.ItemByUint32))
+			for k, v := range src.ItemByUint32 {
+				if v == nil {
+					dst.ItemByUint32[k] = nil
+				} else {
+					dst.ItemByUint32[k] = v.copy(redefiner, append(wildcardPath, byteLitDotItemByUint32...))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.CountByUint32", wildcardPath, byteLitCountByUint32, unsafe.Pointer(&src.CountByUint32), unsafe.Pointer(&dst.CountByUint32)) == RedefineKeep {
+		if len(src.CountByUint32) == 0 {
+			if len(dst.CountByUint32) != 0 {
+				dst.CountByUint32 = make(map[uint32]int32, len(dst.CountByUint32))
+			}
+		} else {
+			dst.CountByUint32 = make(map[uint32]int32, len(src.CountByUint32))
+
+			for k, v := range src.CountByUint32 {
+				dst.CountByUint32[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.NameByUint64", wildcardPath, byteLitNameByUint64, unsafe.Pointer(&src.NameByUint64), unsafe.Pointer(&dst.NameByUint64)) == RedefineKeep {
+		if len(src.NameByUint64) == 0 {
+			if len(dst.NameByUint64) != 0 {
+				dst.NameByUint64 = make(map[uint64]string, len(dst.NameByUint64))
+			}
+		} else {
+			dst.NameByUint64 = make(map[uint64]string, len(src.NameByUint64))
+
+			for k, v := range src.NameByUint64 {
+				dst.NameByUint64[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.Values", wildcardPath, byteLitValues, unsafe.Pointer(&src.Values), unsafe.Pointer(&dst.Values)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitValues) {
+			dst.Values = src.Values
+		} else {
+			dst.Values = dst.Values[:0]
+			for _, d := range src.Values {
+				if d == nil {
+					dst.Values = append(dst.Values, nil)
+				} else {
+					dst.Values = append(dst.Values, proto.Clone(d).(*structpb.Value))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.Structs", wildcardPath, byteLitStructs, unsafe.Pointer(&src.Structs), unsafe.Pointer(&dst.Structs)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitStructs) {
+			dst.Structs = src.Structs
+		} else {
+			dst.Structs = dst.Structs[:0]
+			for _, d := range src.Structs {
+				if d == nil {
+					dst.Structs = append(dst.Structs, nil)
+				} else {
+					dst.Structs = append(dst.Structs, proto.Clone(d).(*structpb.Struct))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.ValueByName", wildcardPath, byteLitValueByName, unsafe.Pointer(&src.ValueByName), unsafe.Pointer(&dst.ValueByName)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitValueByName) {
+			dst.ValueByName = src.ValueByName
+		} else {
+			if len(src.ValueByName) == 0 {
+				if len(dst.ValueByName) != 0 {
+					dst.ValueByName = make(map[string]*structpb.Value, len(dst.ValueByName))
+				}
+			} else {
+				dst.ValueByName = make(map[string]*structpb.Value, len(src.ValueByName))
+				for k, v := range src.ValueByName {
+					if v == nil {
+						dst.ValueByName[k] = nil
+					} else {
+						dst.ValueByName[k] = proto.Clone(v).(*structpb.Value)
+					}
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.StructByName", wildcardPath, byteLitStructByName, unsafe.Pointer(&src.StructByName), unsafe.Pointer(&dst.StructByName)) == RedefineKeep {
+		if shareSubtree(redefiner, wildcardPath, byteLitStructByName) {
+			dst.StructByName = src.StructByName
+		} else {
+			if len(src.StructByName) == 0 {
+				if len(dst.StructByName) != 0 {
+					dst.StructByName = make(map[string]*structpb.Struct, len(dst.StructByName))
+				}
+			} else {
+				dst.StructByName = make(map[string]*structpb.Struct, len(src.StructByName))
+				for k, v := range src.StructByName {
+					if v == nil {
+						dst.StructByName[k] = nil
+					} else {
+						dst.StructByName[k] = proto.Clone(v).(*structpb.Struct)
+					}
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.NameByFlag", wildcardPath, byteLitNameByFlag, unsafe.Pointer(&src.NameByFlag), unsafe.Pointer(&dst.NameByFlag)) == RedefineKeep {
+		if len(src.NameByFlag) == 0 {
+			if len(dst.NameByFlag) != 0 {
+				dst.NameByFlag = make(map[bool]string, len(dst.NameByFlag))
+			}
+		} else {
+			dst.NameByFlag = make(map[bool]string, len(src.NameByFlag))
+
+			for k, v := range src.NameByFlag {
+				dst.NameByFlag[k] = v
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.ItemByFlag", wildcardPath, byteLitItemByFlag, unsafe.Pointer(&src.ItemByFlag), unsafe.Pointer(&dst.ItemByFlag)) == RedefineKeep {
+		if len(src.ItemByFlag) == 0 {
+			if len(dst.ItemByFlag) != 0 {
+				dst.ItemByFlag = make(map[bool]*Item, len(dst.ItemByFlag))
+			}
+		} else {
+			dst.ItemByFlag = make(map[bool]*Item, len(src.ItemByFlag))
+			for k, v := range src.ItemByFlag {
+				if v == nil {
+					dst.ItemByFlag[k] = nil
+				} else {
+					dst.ItemByFlag[k] = v.copy(redefiner, append(wildcardPath, byteLitDotItemByFlag...))
+				}
+			}
+		}
+	}
+	if redefiner.Redefine("Holder.CountByInt32", wildcardPath, byteLitCountByInt32, unsafe.Pointer(&src.CountByInt32), unsafe.Pointer(&dst.CountByInt32)) == RedefineKeep {
+		if len(src.CountByInt32) == 0 {
+			if len(dst.CountByInt32) != 0 {
+				dst.CountByInt32 = make(map[int32]int32, len(dst.CountByInt32))
+			}
+		} else {
+			dst.CountByInt32 = make(map[int32]int32, len(src.CountByInt32))
+
+			for k, v := range src.CountByInt32 {
+				dst.CountByInt32[k] = v
+			}
+		}
+	}
+}
+
+func (src *Holder) CopyWithRedefiner(redefiner FieldRedefiner) *Holder {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitHolder...))
+}
+
+func AcquireHolder() *Holder  {
+	return new(Holder)
+}
+
+func (obj *Holder) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitItemByUint32) {
+		for k, v := range obj.ItemByUint32 {
+			if v != nil {
+				v.filter(modifier, append(path, byteLitDotItemByUint32...))
+				obj.ItemByUint32[k] = v
+			}
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.ItemByUint32), GetType("Holder.ItemByUint32"))
+	}
+	if modifier.Keep(path, byteLitCountByUint32) {
+		// CountByUint32 - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.CountByUint32), GetType("Holder.CountByUint32"))
+	}
+	if modifier.Keep(path, byteLitNameByUint64) {
+		// NameByUint64 - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.NameByUint64), GetType("Holder.NameByUint64"))
+	}
+	if modifier.Keep(path, byteLitValues) {
+		// Values - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Values), GetType("Holder.Values"))
+	}
+	if modifier.Keep(path, byteLitStructs) {
+		if len(obj.Structs) != 0 {
+			fieldPath := append(path, byteLitDotStructs...)
+			for _, s := range obj.Structs {
+				filterStructpbStruct(s, modifier, fieldPath)
+			}
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Structs), GetType("Holder.Structs"))
+	}
+	if modifier.Keep(path, byteLitValueByName) {
+		// ValueByName - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.ValueByName), GetType("Holder.ValueByName"))
+	}
+	if modifier.Keep(path, byteLitStructByName) {
+		if len(obj.StructByName) != 0 {
+			fieldPath := append(path, byteLitDotStructByName...)
+			for _, s := range obj.StructByName {
+				filterStructpbStruct(s, modifier, fieldPath)
+			}
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.StructByName), GetType("Holder.StructByName"))
+	}
+	if modifier.Keep(path, byteLitNameByFlag) {
+		// NameByFlag - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.NameByFlag), GetType("Holder.NameByFlag"))
+	}
+	if modifier.Keep(path, byteLitItemByFlag) {
+		for k, v := range obj.ItemByFlag {
+			if v != nil {
+				v.filter(modifier, append(path, byteLitDotItemByFlag...))
+				obj.ItemByFlag[k] = v
+			}
+		}
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.ItemByFlag), GetType("Holder.ItemByFlag"))
+	}
+	if modifier.Keep(path, byteLitCountByInt32) {
+		// CountByInt32 - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.CountByInt32), GetType("Holder.CountByInt32"))
+	}
+
+}
+
+func (obj *Holder) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitHolder...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Holder) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writeholderJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Holder) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writeholderJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Holder) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writeholderJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONWithOverlay serialises dst into w with the changes of overlay, without copying
+// or modifying dst. The output is that of a copy with the same changes made; a nil overlay
+// changes nothing. dst must not be modified during the call.
+func (dst *Holder) WriteJSONWithOverlay(w io.Writer, overlay Overlay) {
+	if overlay == nil {
+		writeholderJSON(w, dst, FieldsMasksZero)
+		return
+	}
+	buf := overlayPathPool.Get().(*[]byte)
+	path := append((*buf)[:0], "Holder"...)
+	writeholderJSONWithOverlay(w, dst, overlay, -1, path)
+	*buf = path
+	overlayPathPool.Put(buf)
+}
+
+func (obj *Holder) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitHolder) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Holder) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitItemByUint32) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.ItemByUint32), GetType("Holder.ItemByUint32"), nil
+		}
+		parsedKey, err := strconv.ParseUint(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])), 10, 32)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map ItemByUint32: %s", parts[2])
+		}
+		key := uint32(parsedKey)
+		value, ok := obj.ItemByUint32[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map ItemByUint32: %v", key)
+		}
+		if value == nil {
+			return nil, nil, fmt.Errorf("nil value for key %v in map ItemByUint32", key)
+		}
+		if len(parts) > 3 {
+			return value.getValueUnsafePointer(parts[2:])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.ItemByUint32"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitCountByUint32) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.CountByUint32), GetType("Holder.CountByUint32"), nil
+		}
+		parsedKey, err := strconv.ParseUint(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])), 10, 32)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map CountByUint32: %s", parts[2])
+		}
+		key := uint32(parsedKey)
+		value, ok := obj.CountByUint32[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map CountByUint32: %v", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.CountByUint32"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitNameByUint64) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.NameByUint64), GetType("Holder.NameByUint64"), nil
+		}
+		parsedKey, err := strconv.ParseUint(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])), 10, 64)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map NameByUint64: %s", parts[2])
+		}
+		key := uint64(parsedKey)
+		value, ok := obj.NameByUint64[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map NameByUint64: %v", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.NameByUint64"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitValues) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Values), GetType("Holder.Values"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Values) == 0 {
+				return nil, nil, fmt.Errorf("slice Values is empty")
+			}
+			return unsafe.Pointer(&obj.Values[0]), GetType("Holder.Values"), nil
+		}
+		if index < 0 || index >= len(obj.Values) {
+			return nil, nil, fmt.Errorf("invalid index for slice Values: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Values[index]), GetType("Holder.Values"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitStructs) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.Structs), GetType("Holder.Structs"), nil
+		}
+		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			if len(obj.Structs) == 0 {
+				return nil, nil, fmt.Errorf("slice Structs is empty")
+			}
+			return unsafe.Pointer(&obj.Structs[0]), GetType("Holder.Structs"), nil
+		}
+		if index < 0 || index >= len(obj.Structs) {
+			return nil, nil, fmt.Errorf("invalid index for slice Structs: %d", index)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&obj.Structs[index]), GetType("Holder.Structs"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitValueByName) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.ValueByName), GetType("Holder.ValueByName"), nil
+		}
+		key := unsafe.String(unsafe.SliceData(parts[2]), len(parts[2]))
+		value, ok := obj.ValueByName[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map ValueByName: %s", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.ValueByName"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitStructByName) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.StructByName), GetType("Holder.StructByName"), nil
+		}
+		key := unsafe.String(unsafe.SliceData(parts[2]), len(parts[2]))
+		value, ok := obj.StructByName[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map StructByName: %s", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.StructByName"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitNameByFlag) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.NameByFlag), GetType("Holder.NameByFlag"), nil
+		}
+		parsedKey, err := strconv.ParseBool(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map NameByFlag: %s", parts[2])
+		}
+		key := bool(parsedKey)
+		value, ok := obj.NameByFlag[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map NameByFlag: %v", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.NameByFlag"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitItemByFlag) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.ItemByFlag), GetType("Holder.ItemByFlag"), nil
+		}
+		parsedKey, err := strconv.ParseBool(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map ItemByFlag: %s", parts[2])
+		}
+		key := bool(parsedKey)
+		value, ok := obj.ItemByFlag[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map ItemByFlag: %v", key)
+		}
+		if value == nil {
+			return nil, nil, fmt.Errorf("nil value for key %v in map ItemByFlag", key)
+		}
+		if len(parts) > 3 {
+			return value.getValueUnsafePointer(parts[2:])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.ItemByFlag"), nil
+	}
+
+	if bytes.Equal(parts[1],byteLitCountByInt32) {
+		if len(parts) < 3 {
+			return unsafe.Pointer(&obj.CountByInt32), GetType("Holder.CountByInt32"), nil
+		}
+		parsedKey, err := strconv.ParseInt(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])), 10, 32)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid key for map CountByInt32: %s", parts[2])
+		}
+		key := int32(parsedKey)
+		value, ok := obj.CountByInt32[key]
+		if !ok {
+			return nil, nil, fmt.Errorf("key not found in map CountByInt32: %v", key)
+		}
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&value), GetType("Holder.CountByInt32"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+func (src *Item) copy(redefiner FieldRedefiner, wildcardPath []byte) *Item {
+    dst := AcquireItem()
+	if redefiner.Redefine("Item.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+
+    return dst
+}
+
+func (src *Item) Copy() *Item {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(DefaultFieldsRedefiner, append(initPath, byteLitItem...))
+}
+
+func (dst *Item) CopyFrom(src *Item) {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+	wildcardPath := append(initPath, byteLitItem...)
+	redefiner := DefaultFieldsRedefiner
+	if redefiner.Redefine("Item.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
+		dst.Id = src.Id
+	}
+}
+
+func (src *Item) CopyWithRedefiner(redefiner FieldRedefiner) *Item {
+	initPath := getSliceByte()
+	defer func() {
+		putSliceByte(initPath)
+	}()
+    return src.copy(redefiner, append(initPath, byteLitItem...))
+}
+
+func AcquireItem() *Item  {
+	return new(Item)
+}
+
+func (obj *Item) filter(modifier FieldModifier, path []byte) {
+	if modifier.Keep(path, byteLitId) {
+		// Id - simple field
+	} else {
+		ZeroValue(unsafe.Pointer(&obj.Id), GetType("Item.Id"))
+	}
+
+}
+
+func (obj *Item) Filter(modifier FieldModifier) {
+	initPath := getSliceByte()
+	defer putSliceByte(initPath)
+	obj.filter(modifier, append(initPath, byteLitItem...))
+}
+
+// MarshalJSONWithMask serialises dst, emitting only the fields mask admits. Pass
+// FieldsMasksZero to emit everything; a nil FieldsMask panics.
+func (dst *Item) MarshalJSONWithMask(mask FieldsMask) ([]byte, error) {
+	var bb  bytes.Buffer
+	writeitemJSON(&bb, dst, mask)
+	return bb.Bytes(), nil
+}
+
+// WriteJSONTo serialises dst straight into w, without the intermediate buffer
+// MarshalJSONWithMask allocates.
+func (dst *Item) WriteJSONTo(w io.Writer, mask FieldsMask)  {
+	writeitemJSON(w, dst, mask)
+}
+
+// MarshalJSON implements encoding/json.Marshaler, emitting every field. It is what
+// json.Marshal calls, so it cannot take a mask; use MarshalJSONWithMask for that.
+func (dst *Item) MarshalJSON() ([]byte, error) {
+	var bb  bytes.Buffer
+	writeitemJSON(&bb, dst, FieldsMasksZero)
+	return bb.Bytes(), nil
+}
+
+func (obj *Item) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
+	parts := bytes.Split(pathToField, byteLitDot)
+	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
+	// panic with index out of range.
+	if len(parts) < 2 {
+		return nil, nil, fmt.Errorf("path %q names no field", pathToField)
+	}
+	if !bytes.Equal(parts[0], byteLitItem) {
+		return nil, nil, fmt.Errorf("incorrect path: %s", parts[0])
+	}
+	return obj.getValueUnsafePointer(parts)
+}
+
+func (obj *Item) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
+	if bytes.Equal(parts[1],byteLitId) {
+		if len(parts) > 3 {
+			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[1])
+		}
+		return unsafe.Pointer(&obj.Id), GetType("Item.Id"), nil
+	}
+
+	return nil, nil, fmt.Errorf("field not found: %s", parts[1])
+
+}
+
+// Field names and path segments, converted once rather than on every call.
+// See hoistByteLiterals in the generator for why.
+var (
+	byteLitDot = []byte(".")
+	byteLitDotItemByFlag = []byte(".ItemByFlag")
+	byteLitDotItemByUint32 = []byte(".ItemByUint32")
+	byteLitDotStructByName = []byte(".StructByName")
+	byteLitDotStructs = []byte(".Structs")
+	byteLitCountByInt32 = []byte("CountByInt32")
+	byteLitCountByUint32 = []byte("CountByUint32")
+	byteLitHolder = []byte("Holder")
+	byteLitId = []byte("Id")
+	byteLitItem = []byte("Item")
+	byteLitItemByFlag = []byte("ItemByFlag")
+	byteLitItemByUint32 = []byte("ItemByUint32")
+	byteLitNameByFlag = []byte("NameByFlag")
+	byteLitNameByUint64 = []byte("NameByUint64")
+	byteLitStructByName = []byte("StructByName")
+	byteLitStructs = []byte("Structs")
+	byteLitValueByName = []byte("ValueByName")
+	byteLitValues = []byte("Values")
+)

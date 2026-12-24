@@ -13,6 +13,7 @@ type srcFile struct {
 	packageName string
 	registry    *registry
 	opts        Options
+	overlay     overlayPlan
 }
 
 func (f *srcFile) init() error {
@@ -25,7 +26,11 @@ func (f *srcFile) init() error {
 	}
 	f.registry = reg
 	f.packageName = reg.packageName
-	return f.validateRawStringFields()
+	if err := f.validateRawStringFields(); err != nil {
+		return err
+	}
+	f.overlay, err = newOverlayPlan(reg, f.opts.Overlay)
+	return err
 }
 
 func (f *srcFile) structureFile() (string, error) {
@@ -48,6 +53,9 @@ func (f *srcFile) structureFile() (string, error) {
 			body.WriteString(generateFilterFunction(className, string(filterFunction), isVariant))
 		}
 		body.WriteString(generateMarshalJsonFile(className))
+		if f.overlay.isRoot(className) {
+			body.WriteString(generateOverlayMethod(className))
+		}
 		body.WriteString(generateGetValueUnsafePointerMethod(className, si))
 	}
 
@@ -57,6 +65,9 @@ func (f *srcFile) structureFile() (string, error) {
 	result.WriteString("\n}\n")
 	result.WriteString(getTypeMapMethodTemplate)
 	result.WriteString(f.generateOneofVariants())
+	if f.overlay.isEnabled() {
+		result.WriteString(overlayRuntimeTemplate)
+	}
 	result.Write(body.Bytes())
 	return writeImports([]byte(hoistByteLiterals(result.String())), structureImports...)
 }
@@ -225,6 +236,14 @@ func (f *srcFile) qtplFile() (string, error) {
 		}
 
 		bb.WriteString(qb)
+		if !f.overlay.isReached(sName) {
+			continue
+		}
+		overlaid, err := e.structOverlayQTPL(sName)
+		if err != nil {
+			return "", fmt.Errorf("build overlay qtpl for %s: %w", sName, err)
+		}
+		bb.WriteString(overlaid)
 	}
 
 	content := bb.String()

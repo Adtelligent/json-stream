@@ -61,15 +61,8 @@ func (w fieldWrite) wrap(template, className, fieldName string, isVariant bool) 
 		return template
 	}
 	mask := fmt.Sprintf("mask.In(\"%s.%s\")", className, fieldName)
-	var test string
-	switch w.test {
-	case setTestNotNil:
-		test = fmt.Sprintf("d.%s != nil", fieldName)
-	case setTestNotEmpty:
-		test = fmt.Sprintf("len(d.%s) != 0", fieldName)
-	case setTestNotZero:
-		test = fmt.Sprintf("d.%s != 0", fieldName)
-	default:
+	test := w.testOf("d." + fieldName)
+	if test == "" {
 		return fmt.Sprintf("{%% if %s %%}%s{%% endif %%}\n", mask, template)
 	}
 	if isVariant {
@@ -78,11 +71,25 @@ func (w fieldWrite) wrap(template, className, fieldName string, isVariant bool) 
 	return fmt.Sprintf("{%% if %s && %s %%}%s{%% endif %%}\n", test, mask, template)
 }
 
-func (w fieldWrite) withZeroIfNil(template string, fi fieldInfo, isBoolAsInt bool) string {
+// testOf returns the Go condition under which the value named by operand is written, or
+// "" when it is written whatever it holds.
+func (w fieldWrite) testOf(operand string) string {
+	switch w.test {
+	case setTestNotNil:
+		return operand + " != nil"
+	case setTestNotEmpty:
+		return "len(" + operand + ") != 0"
+	case setTestNotZero:
+		return operand + " != 0"
+	}
+	return ""
+}
+
+func (w fieldWrite) withZeroIfNil(template, operand string, fi fieldInfo, isBoolAsInt bool) string {
 	if w.rule != writeAlwaysZeroIfNil && w.rule != writeIfMaskedZeroIfNil {
 		return template
 	}
-	return fmt.Sprintf("{%% if d.%s != nil %%}%s{%% else %%}%s{%% endif %%}", fi.name, template, zeroValueLiteral(*fi.shape.elem, isBoolAsInt))
+	return fmt.Sprintf("{%% if %s != nil %%}%s{%% else %%}%s{%% endif %%}", operand, template, zeroValueLiteral(*fi.shape.elem, isBoolAsInt))
 }
 
 func zeroValueLiteral(shape fieldShape, isBoolAsInt bool) string {

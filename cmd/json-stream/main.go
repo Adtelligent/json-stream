@@ -19,6 +19,7 @@ var (
 	requiredFieldsConfig  = flag.String("requiredFields", "", "path to JSON config with required fields (used during code generation)")
 	rawStringFieldsConfig = flag.String("rawStringFields", "", "path to JSON config with raw string fields (no escaping, only quotes)")
 	bytesStringFields     = flag.Bool("bytesStringFields", false, "treat all []byte fields as JSON strings in all structs")
+	overlayConfig         = flag.String("overlay", "", "path to JSON config with the messages to generate WriteJSONWithOverlay for, each with its repeated fields whose elements are addressed by index")
 	bytesStringFieldsConf = flag.String("bytesStringFieldsConfig", "", "path to JSON config with []byte fields treated as JSON strings")
 )
 
@@ -34,6 +35,11 @@ func main() {
 		log.Fatal(err)
 	}
 
+	overlay, err := readOverlay()
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	content, name, err := source.Read(sourcePath)
 	if err != nil {
 		log.Fatalf("failed to read source content: %s", err)
@@ -43,6 +49,7 @@ func main() {
 		IsBoolAsInt:      *boolToInt,
 		HasCopyFunctions: *copyFunctionsFeature,
 		Policy:           policy,
+		Overlay:          overlay,
 	})
 	if err != nil {
 		log.Fatalf("failed to generate: %s", err)
@@ -113,6 +120,17 @@ func readFieldPolicy() (gen.FieldPolicy, error) {
 	}
 
 	return gen.NewFieldPolicy(settings), nil
+}
+
+func readOverlay() (map[string][]string, error) {
+	if *overlayConfig == "" {
+		return nil, nil
+	}
+	overlay, err := readFieldsConfig(*overlayConfig)
+	if err != nil {
+		return nil, fmt.Errorf("-overlay=%s: %w", *overlayConfig, err)
+	}
+	return overlay, nil
 }
 
 func readFieldsConfig(path string) (map[string][]string, error) {

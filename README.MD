@@ -59,6 +59,9 @@ func (dst *Msg) MarshalJSON() ([]byte, error)
 func (dst *Msg) MarshalJSONWithMask(mask FieldsMask) ([]byte, error)
 func (dst *Msg) WriteJSONTo(w io.Writer, mask FieldsMask)   // no intermediate buffer
 
+// Serialisation with changes, for the messages named by -overlay only.
+func (dst *Msg) WriteJSONWithOverlay(w io.Writer, overlay Overlay)
+
 // Copying. Copy uses the no-op redefiner; CopyWithRedefiner consults yours.
 func (src *Msg) Copy() *Msg
 func (src *Msg) CopyWithRedefiner(redefiner FieldRedefiner) *Msg
@@ -117,6 +120,7 @@ This produces the `*.gen.qtpl.go` your project actually compiles.
 | `-rawStringFields=FILE` | String fields written **without escaping**. See the warning below |
 | `-bytesStringFields` | Treat every `[]byte` field as a JSON string rather than base64 |
 | `-bytesStringFieldsConfig=FILE` | The same, for named fields only |
+| `-overlay=FILE` | Generate `WriteJSONWithOverlay` for the named messages. The fields listed are their repeated messages whose elements the overlay addresses by index |
 
 Config files are `{"MessageName": ["Field1", "Field2"]}`.
 
@@ -165,6 +169,31 @@ the oneof, the second has to leave the oneof empty. A bool cannot say which.
 Note that `typ` names the *message type*, so two paths through the same message share
 it — `BidRequest_Geo.Country` is both the device's and the user's country. When a
 redefiner has to tell them apart, key on `path`+`field`, not on `typ`.
+
+## Changing a message while it is serialised
+
+When a changed copy would only be serialised and thrown away, `WriteJSONWithOverlay` writes
+the original with the changes instead. The generated code asks your `Overlay` about every
+field before it checks whether the field is set, so a replacement can fill one that is not:
+
+```go
+type Overlay interface {
+    // Whether anything at or below path may change; if not, it is written without
+    // further questions.
+    Touched(index int, path []byte) bool
+    // OverlayKeep, OverlayDrop, or OverlaySet with a pointer to a value of the field's type.
+    Lookup(index int, path []byte) (OverlayAction, unsafe.Pointer)
+}
+```
+
+`path` is the full path, e.g. `BidRequest.Device.Geo.Country`, and is only valid during the
+call. With `{"BidRequest": ["Imp"]}` as the `-overlay` config, the elements of
+`BidRequest.Imp` are told apart: inside them `index` is the position of the element and the
+path starts from its type, e.g. `BidRequest_Imp.Bidfloor`, as in a copy of the element
+alone. Everywhere else `index` is -1.
+
+The overlay writers are a second set of functions, so the plain ones are not affected, and
+they are only generated for the messages the named ones can reach.
 
 ## Oneof support
 
