@@ -1,0 +1,104 @@
+{% stripspace %}
+{% import (
+"log"
+) %}
+
+	{% func holderJSON(d *Holder, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Name) != 0 && mask.In("Holder.Name") %}
+			{% if comma %} , {% endif %}
+			"name":{%q= d.Name %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Kind != nil && mask.In("Holder.Kind") %}{% if v0, ok := d.Kind.(*Holder_Empty); ok %}
+				{%= holder_EmptyJSON(v0, mask) %}
+			{% elseif v1, ok := d.Kind.(*Holder_Num); ok %}{% code d := v1 %}
+				{% if mask.In("Holder_Num.Num") %}{% if comma %} , {% endif %}"num":{%d= int(d.Num) %}{% code comma = true %}{% endif %}
+			{% elseif v2, ok := d.Kind.(*Holder_Raw); ok %}
+				{%= holder_RawJSON(v2, mask) %}
+			{% elseif v3, ok := d.Kind.(*Holder_Ref); ok %}{% code d := v3 %}
+				{% if mask.In("Holder_Ref.Ref") %}{% if d.Ref != nil %}{% if comma %} , {% endif %}"ref":{%= refJSON(d.Ref, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.Kind, omitting it. Value: %+v", d.Kind) %}
+			{% endif %}{% endif %}
+{% if d.Tail != 0 && mask.In("Holder.Tail") %}
+			{% if comma %} , {% endif %}
+			"tail":{%d= int(d.Tail) %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func holderJSONWithOverlay(d *Holder, overlay Overlay, index int, path []byte) %}
+		{
+		{% code comma := false %}
+{% code fName := overlaid(overlay, index, path, "Name", d.Name) %}
+{% if len(fName) != 0 %}
+			{% if comma %} , {% endif %}
+			"name":{%q= fName %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Kind != nil %}{% if v0, ok := d.Kind.(*Holder_Empty); ok %}
+				{%= holder_EmptyJSON(v0, FieldsMasksZero) %}
+			{% elseif v1, ok := d.Kind.(*Holder_Num); ok %}
+				{% if m1, ok := overlaidMember(overlay, index, path, "Num", v1.Num); ok %}{% if comma %} , {% endif %}"num":{%d= int(m1) %}{% code comma = true %}{% endif %}
+			{% elseif v2, ok := d.Kind.(*Holder_Raw); ok %}
+				{%= holder_RawJSON(v2, FieldsMasksZero) %}
+			{% elseif v3, ok := d.Kind.(*Holder_Ref); ok %}
+				{% if m3, ok := overlaidMember(overlay, index, path, "Ref", v3.Ref); ok && m3 != nil %}{% if comma %} , {% endif %}"ref":{% code m3Path := append(path, ".Ref"...) %}{% code m3Touched := overlay.Touched(index, m3Path) %}{% if m3Touched %}{%= refJSONWithOverlay(m3, overlay, index, m3Path) %}{% else %}{%= refJSON(m3, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.Kind, omitting it. Value: %+v", d.Kind) %}
+			{% endif %}{% endif %}
+{% code fTail := overlaid(overlay, index, path, "Tail", d.Tail) %}
+{% if fTail != 0 %}
+			{% if comma %} , {% endif %}
+			"tail":{%d= int(fTail) %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func holder_EmptyJSON(d *Holder_Empty, mask FieldsMask) %}
+		
+	{% endfunc %}
+
+	{% func holder_NumJSON(d *Holder_Num, mask FieldsMask) %}
+		{% if mask.In("Holder_Num.Num") %}"num":{%d= int(d.Num) %}{% endif %}
+
+	{% endfunc %}
+
+	{% func holder_RawJSON(d *Holder_Raw, mask FieldsMask) %}
+		
+	{% endfunc %}
+
+	{% func holder_RefJSON(d *Holder_Ref, mask FieldsMask) %}
+		{% if mask.In("Holder_Ref.Ref") %}{% if d.Ref != nil %}"ref":{%= refJSON(d.Ref, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func refJSON(d *Ref, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Ref.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func refJSONWithOverlay(d *Ref, overlay Overlay, index int, path []byte) %}
+		{
+		{% code comma := false %}
+{% code fId := overlaid(overlay, index, path, "Id", d.Id) %}
+{% if len(fId) != 0 %}
+			{% if comma %} , {% endif %}
+			"id":{%q= fId %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+
+{% endstripspace %}

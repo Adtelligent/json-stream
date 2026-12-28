@@ -30,6 +30,7 @@ type goldenCase struct {
 	required            string
 	rawStrings          string
 	bytesStrings        string
+	overlay             string
 }
 
 var goldenCases = []goldenCase{
@@ -42,6 +43,10 @@ var goldenCases = []goldenCase{
 	{name: "bytes_string_selective", hasCopyFunctions: true, bytesStrings: "testdata/bytes_string_fields.json"},
 	{name: "bytes_string_all_and_selective", hasCopyFunctions: true, isAllBytesAsStrings: true, bytesStrings: "testdata/bytes_string_fields.json"},
 	{name: "order_bool_to_int", fixture: orderFixture, hasCopyFunctions: true, isBoolAsInt: true},
+	{name: "overlay", hasCopyFunctions: true, required: "testdata/required_fields.json", overlay: "testdata/overlay.json"},
+	{name: "overlay_required_list", hasCopyFunctions: true, required: "testdata/overlay_required_fields.json", overlay: "testdata/overlay.json"},
+	{name: "overlay_collections", fixture: "collections.src.go", hasCopyFunctions: true, overlay: "testdata/overlay_collections.json"},
+	{name: "overlay_oneof_variants", fixture: "oneof_variants.src.go", hasCopyFunctions: true, overlay: "testdata/overlay_collections.json"},
 }
 
 func (c goldenCase) source(t *testing.T) []byte {
@@ -71,7 +76,13 @@ func (c goldenCase) options(t *testing.T) Options {
 		*config.dst = readFieldsConfig(t, config.path)
 	}
 
+	var overlay map[string][]string
+	if c.overlay != "" {
+		overlay = readFieldsConfig(t, c.overlay)
+	}
+
 	return Options{
+		Overlay:          overlay,
 		IsBoolAsInt:      c.isBoolAsInt,
 		HasCopyFunctions: c.hasCopyFunctions,
 		Policy:           NewFieldPolicy(settings),

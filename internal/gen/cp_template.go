@@ -383,7 +383,8 @@ func Acquire{className}() *{className}  {
 
 var getUnsafePointerTemplate = `
 func (obj *{className}) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, []byte("."))
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -406,7 +407,7 @@ var structGetValueTemplate = `			if len(parts) > 2 {
 			}
 			return unsafe.Pointer(&obj.%[1]s), GetType("{className}.%[1]s"), nil`
 var ptrStructGetValueTemplate = `		if obj.%[1]s == nil {
-			return nil, nil, fmt.Errorf("field %[1]s is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.%[1]s.getValueUnsafePointer(parts[1:])
@@ -416,19 +417,19 @@ var ptrGetValueTemplate = `		if len(parts) > 2 {
 			return nil, nil, fmt.Errorf("field %%s is not a nested structure", parts[0])
 		}
 		if obj.%[1]s == nil {
-			return nil, nil, fmt.Errorf("field %[1]s is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.%[1]s), GetType("{className}.%[1]s"), nil`
 var sliceStructGetValueTemplate = `		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.%[1]s), GetType("{className}.%[1]s"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.%[1]s) == 0 {
-				return nil, nil, fmt.Errorf("slice %[1]s is empty")
+				return nil, nil, errNotSet
 			}
 			if obj.%[1]s[0] == nil {
-				return nil, nil, fmt.Errorf("nil element at index 0 in slice %[1]s")
+				return nil, nil, errNotSet
 			}
 			return obj.%[1]s[0].getValueUnsafePointer(parts[1:])
 		}
@@ -436,7 +437,7 @@ var sliceStructGetValueTemplate = `		if len(parts) < 3 {
 			return nil, nil, fmt.Errorf("invalid index for slice %[1]s: %%d", index)
 		}
 		if obj.%[1]s[index] == nil {
-			return nil, nil, fmt.Errorf("nil element at index %%d in slice %[1]s", index)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return obj.%[1]s[index].getValueUnsafePointer(parts[2:])
@@ -445,10 +446,10 @@ var sliceStructGetValueTemplate = `		if len(parts) < 3 {
 var sliceGetValueTemplate = `		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.%[1]s), GetType("{className}.%[1]s"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.%[1]s) == 0 {
-				return nil, nil, fmt.Errorf("slice %[1]s is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.%[1]s[0]), GetType("{className}.%[1]s"), nil
 		}
@@ -468,7 +469,7 @@ var mapStrStructGetValueTemplate = `		if len(parts) < 3 {
 			return nil, nil, fmt.Errorf("key not found in map %[1]s: %%s", key)
 		}
 		if value == nil {
-			return nil, nil, fmt.Errorf("nil value for key %%s in map %[1]s", key)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return value.getValueUnsafePointer(parts[2:])
@@ -533,7 +534,7 @@ var mapParsedKeyStructGetValueTemplate = `		if len(parts) < 3 {
 			return nil, nil, fmt.Errorf("key not found in map %[1]s: %%v", key)
 		}
 		if value == nil {
-			return nil, nil, fmt.Errorf("nil value for key %%v in map %[1]s", key)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return value.getValueUnsafePointer(parts[2:])

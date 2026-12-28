@@ -1,0 +1,128 @@
+package fixture
+
+import (
+	"unsafe"
+	"reflect"
+	jsoniter "github.com/json-iterator/go"
+	"github.com/modern-go/reflect2"
+)
+
+// jsonAPI is this package's own frozen jsoniter config. It must not be
+// jsoniter.ConfigCompatibleWithStandardLibrary: that is a process-wide singleton, so
+// registering our extension on it would change JSON decoding for every other
+// package in the binary that uses the same config.
+var jsonAPI = jsoniter.Config{
+	EscapeHTML:             true,
+	SortMapKeys:            true,
+	ValidateJsonRawMessage: true,
+}.Froze()
+
+func init() {
+	jsonAPI.RegisterExtension(&customExtension{})
+}
+
+func UnmarshalJson(data []byte, v interface{}) error {
+	return jsonAPI.Unmarshal(data, v)
+}
+
+type customExtension struct{}
+
+func (ext *customExtension) UpdateStructDescriptor(structDescriptor *jsoniter.StructDescriptor) {
+	if structDescriptor.Type.String() == "fixture.Holder" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "Kind" {
+				baseLevel := len(structDescriptor.Fields) + 1
+				binding_Kind_Holder_Num := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"num"},
+					ToNames: []string{"num"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderHolder_Num_{defaultDecoder: field.Decoder, fieldName: "num"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Kind_Holder_Num).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Kind_Holder_Num)
+				baseLevel++
+				binding_Kind_Holder_Raw := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{""},
+					ToNames: []string{""},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderHolder_Raw_{defaultDecoder: field.Decoder, fieldName: ""},
+				}
+				{
+					rv := reflect.ValueOf(binding_Kind_Holder_Raw).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Kind_Holder_Raw)
+				baseLevel++
+				binding_Kind_Holder_Ref := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"ref"},
+					ToNames: []string{"ref"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderHolder_Ref_{defaultDecoder: field.Decoder, fieldName: "ref"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Kind_Holder_Ref).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Kind_Holder_Ref)
+				baseLevel++
+
+			}
+		}
+	}
+
+}
+type myInterfaceFieldDecoderHolder_Num_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderHolder_Num_) GetFieldName() string { return d.fieldName }
+
+func (d myInterfaceFieldDecoderHolder_Num_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	instance := new(Holder_Num)
+	iter.ReadVal(&instance.Num)
+	*((*isHolder_Kind)(ptr)) = instance
+}
+type myInterfaceFieldDecoderHolder_Raw_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderHolder_Raw_) GetFieldName() string { return d.fieldName }
+
+func (d myInterfaceFieldDecoderHolder_Raw_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	instance := new(Holder_Raw)
+	iter.ReadVal(&instance.Raw)
+	*((*isHolder_Kind)(ptr)) = instance
+}
+type myInterfaceFieldDecoderHolder_Ref_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderHolder_Ref_) GetFieldName() string { return d.fieldName }
+
+func (d myInterfaceFieldDecoderHolder_Ref_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	instance := new(Holder_Ref)
+	iter.ReadVal(&instance.Ref)
+	*((*isHolder_Kind)(ptr)) = instance
+}
+func (ext *customExtension) CreateMapKeyDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
+func (ext *customExtension) CreateMapKeyEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+func (ext *customExtension) CreateDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
+func (ext *customExtension) CreateEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+func (ext *customExtension) DecorateDecoder(typ reflect2.Type, decoder jsoniter.ValDecoder) jsoniter.ValDecoder {
+	return decoder
+}
+func (ext *customExtension) DecorateEncoder(typ reflect2.Type, encoder jsoniter.ValEncoder) jsoniter.ValEncoder {
+	return encoder
+}

@@ -31,6 +31,7 @@ var preambleCases = []preambleCase{
 	{"every field shape with bool as int", goldenFixture, Options{HasCopyFunctions: true, IsBoolAsInt: true}},
 	{"every field shape with bytes as strings", goldenFixture, bytesAsStringsOptions()},
 	{"every kind", "every_kind.src.go", Options{HasCopyFunctions: true}},
+	{"tree", "tree.src.go", Options{HasCopyFunctions: true}},
 	{"collections", "collections.src.go", Options{HasCopyFunctions: true}},
 }
 

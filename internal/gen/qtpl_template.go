@@ -9,8 +9,9 @@ import (
 )
 
 type qtplEmitter struct {
-	f     *srcFile
-	named namedPackages
+	f           *srcFile
+	named       namedPackages
+	callMessage func(typeName, operand string) string
 }
 
 func (e *qtplEmitter) usesPackage(qualifier, body string) string {
@@ -139,7 +140,7 @@ func (e *qtplEmitter) generateFieldTemplate(fi fieldInfo, jsonName string, class
 	if err != nil {
 		return "", err
 	}
-	template = write.withZeroIfNil(template, fi, e.f.opts.IsBoolAsInt)
+	template = write.withZeroIfNil(template, "d."+fi.name, fi, e.f.opts.IsBoolAsInt)
 	if fi.shape.kind == shapeOneof && !isVariant {
 		return template, nil
 	}
@@ -287,6 +288,9 @@ func (e *qtplEmitter) generateStructTemplate(shape fieldShape, fieldName string)
 	fieldName = strings.ReplaceAll(fieldName, "*", "")
 	if shape.kind == shapeStructpb {
 		return e.usesPackage("log", replaceTemplate(structpbQTPLFormatTemplate, fieldName))
+	}
+	if e.callMessage != nil {
+		return e.callMessage(shape.typeName, fieldName)
 	}
 	result := replaceTemplate(structQTPLFormatInnerTemplate, fieldName)
 	return strings.Replace(result, "{qtplFunc}", generateQtcName(shape.typeName), 1)

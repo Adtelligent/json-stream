@@ -13,6 +13,7 @@ type srcFile struct {
 	packageName string
 	registry    *registry
 	opts        Options
+	overlay     overlayPlan
 }
 
 func (f *srcFile) init() error {
@@ -25,7 +26,11 @@ func (f *srcFile) init() error {
 	}
 	f.registry = reg
 	f.packageName = reg.packageName
-	return f.validateRawStringFields()
+	if err := f.validateRawStringFields(); err != nil {
+		return err
+	}
+	f.overlay, err = newOverlayPlan(reg, f.opts.Overlay)
+	return err
 }
 
 func (f *srcFile) structureFile() (string, error) {
@@ -48,6 +53,9 @@ func (f *srcFile) structureFile() (string, error) {
 			body.WriteString(generateFilterFunction(className, string(filterFunction), isVariant))
 		}
 		body.WriteString(generateMarshalJsonFile(className))
+		if f.overlay.isRoot(className) {
+			body.WriteString(generateOverlayMethod(className))
+		}
 		body.WriteString(generateGetValueUnsafePointerMethod(className, si))
 	}
 
@@ -57,6 +65,9 @@ func (f *srcFile) structureFile() (string, error) {
 	result.WriteString("\n}\n")
 	result.WriteString(getTypeMapMethodTemplate)
 	result.WriteString(f.generateOneofVariants())
+	if f.overlay.isEnabled() {
+		result.WriteString(overlayRuntimeTemplate)
+	}
 	result.Write(body.Bytes())
 	return writeImports([]byte(hoistByteLiterals(result.String())), structureImports...)
 }
@@ -200,6 +211,7 @@ func (f *srcFile) generateOneofVariants() string {
 var structureImports = [][]goImport{
 	{
 		{"bytes", "\t\"bytes\""},
+		{"errors", "\t\"errors\""},
 		{"fmt", "\t\"fmt\""},
 		{"io", "\t\"io\""},
 		{"log", "\t\"log\""},
@@ -225,6 +237,14 @@ func (f *srcFile) qtplFile() (string, error) {
 		}
 
 		bb.WriteString(qb)
+		if !f.overlay.isReached(sName) {
+			continue
+		}
+		overlaid, err := e.structOverlayQTPL(sName)
+		if err != nil {
+			return "", fmt.Errorf("build overlay qtpl for %s: %w", sName, err)
+		}
+		bb.WriteString(overlaid)
 	}
 
 	content := bb.String()
@@ -442,6 +462,33 @@ func getSliceByte() []byte {
 
 func putSliceByte(slice []byte) {
 	sliceBytePool.Put(slice[:0])
+}
+
+var (
+	// errNotSet is returned for a right path to something the message does not hold.
+	errNotSet = errors.New("field is not set")
+
+	errNotIndex = errors.New("not an index")
+)
+
+// splitPath appends the segments of path to parts, the same ones bytes.Split returns.
+func splitPath(parts [][]byte, path []byte) [][]byte {
+	for {
+		i := bytes.IndexByte(path, '.')
+		if i < 0 {
+			return append(parts, path)
+		}
+		parts = append(parts, path[:i])
+		path = path[i+1:]
+	}
+}
+
+// parseIndex is strconv.Atoi without its allocated error when part is a field name.
+func parseIndex(part []byte) (int, error) {
+	if len(part) == 0 || part[0] > '9' {
+		return 0, errNotIndex
+	}
+	return strconv.Atoi(unsafe.String(unsafe.SliceData(part), len(part)))
 }
 
 var FieldsMasksZero *FieldsLimiter

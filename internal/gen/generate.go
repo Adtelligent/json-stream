@@ -6,6 +6,7 @@ type Options struct {
 	IsBoolAsInt      bool
 	HasCopyFunctions bool
 	Policy           FieldPolicy
+	Overlay          map[string][]string
 }
 
 type Output struct {
