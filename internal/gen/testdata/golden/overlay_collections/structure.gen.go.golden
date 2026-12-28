@@ -3,6 +3,7 @@ package fixture
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -197,6 +198,33 @@ func getSliceByte() []byte {
 
 func putSliceByte(slice []byte) {
 	sliceBytePool.Put(slice[:0])
+}
+
+var (
+	// errNotSet is returned for a right path to something the message does not hold.
+	errNotSet = errors.New("field is not set")
+
+	errNotIndex = errors.New("not an index")
+)
+
+// splitPath appends the segments of path to parts, the same ones bytes.Split returns.
+func splitPath(parts [][]byte, path []byte) [][]byte {
+	for {
+		i := bytes.IndexByte(path, '.')
+		if i < 0 {
+			return append(parts, path)
+		}
+		parts = append(parts, path[:i])
+		path = path[i+1:]
+	}
+}
+
+// parseIndex is strconv.Atoi without its allocated error when part is a field name.
+func parseIndex(part []byte) (int, error) {
+	if len(part) == 0 || part[0] > '9' {
+		return 0, errNotIndex
+	}
+	return strconv.Atoi(unsafe.String(unsafe.SliceData(part), len(part)))
 }
 
 var FieldsMasksZero *FieldsLimiter
@@ -783,7 +811,8 @@ func (dst *Holder) WriteJSONWithOverlay(w io.Writer, overlay Overlay) {
 }
 
 func (obj *Holder) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -810,7 +839,7 @@ func (obj *Holder) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 			return nil, nil, fmt.Errorf("key not found in map ItemByUint32: %v", key)
 		}
 		if value == nil {
-			return nil, nil, fmt.Errorf("nil value for key %v in map ItemByUint32", key)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return value.getValueUnsafePointer(parts[2:])
@@ -860,10 +889,10 @@ func (obj *Holder) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Values), GetType("Holder.Values"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Values) == 0 {
-				return nil, nil, fmt.Errorf("slice Values is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Values[0]), GetType("Holder.Values"), nil
 		}
@@ -880,10 +909,10 @@ func (obj *Holder) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Structs), GetType("Holder.Structs"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Structs) == 0 {
-				return nil, nil, fmt.Errorf("slice Structs is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Structs[0]), GetType("Holder.Structs"), nil
 		}
@@ -959,7 +988,7 @@ func (obj *Holder) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 			return nil, nil, fmt.Errorf("key not found in map ItemByFlag: %v", key)
 		}
 		if value == nil {
-			return nil, nil, fmt.Errorf("nil value for key %v in map ItemByFlag", key)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return value.getValueUnsafePointer(parts[2:])
@@ -1069,7 +1098,8 @@ func (dst *Item) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Item) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {

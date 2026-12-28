@@ -211,6 +211,7 @@ func (f *srcFile) generateOneofVariants() string {
 var structureImports = [][]goImport{
 	{
 		{"bytes", "\t\"bytes\""},
+		{"errors", "\t\"errors\""},
 		{"fmt", "\t\"fmt\""},
 		{"io", "\t\"io\""},
 		{"log", "\t\"log\""},
@@ -461,6 +462,33 @@ func getSliceByte() []byte {
 
 func putSliceByte(slice []byte) {
 	sliceBytePool.Put(slice[:0])
+}
+
+var (
+	// errNotSet is returned for a right path to something the message does not hold.
+	errNotSet = errors.New("field is not set")
+
+	errNotIndex = errors.New("not an index")
+)
+
+// splitPath appends the segments of path to parts, the same ones bytes.Split returns.
+func splitPath(parts [][]byte, path []byte) [][]byte {
+	for {
+		i := bytes.IndexByte(path, '.')
+		if i < 0 {
+			return append(parts, path)
+		}
+		parts = append(parts, path[:i])
+		path = path[i+1:]
+	}
+}
+
+// parseIndex is strconv.Atoi without its allocated error when part is a field name.
+func parseIndex(part []byte) (int, error) {
+	if len(part) == 0 || part[0] > '9' {
+		return 0, errNotIndex
+	}
+	return strconv.Atoi(unsafe.String(unsafe.SliceData(part), len(part)))
 }
 
 var FieldsMasksZero *FieldsLimiter

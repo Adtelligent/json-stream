@@ -3,10 +3,12 @@ package fixture
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"reflect"
+	"strconv"
 	"sync"
 	"unsafe"
 
@@ -196,6 +198,33 @@ func getSliceByte() []byte {
 
 func putSliceByte(slice []byte) {
 	sliceBytePool.Put(slice[:0])
+}
+
+var (
+	// errNotSet is returned for a right path to something the message does not hold.
+	errNotSet = errors.New("field is not set")
+
+	errNotIndex = errors.New("not an index")
+)
+
+// splitPath appends the segments of path to parts, the same ones bytes.Split returns.
+func splitPath(parts [][]byte, path []byte) [][]byte {
+	for {
+		i := bytes.IndexByte(path, '.')
+		if i < 0 {
+			return append(parts, path)
+		}
+		parts = append(parts, path[:i])
+		path = path[i+1:]
+	}
+}
+
+// parseIndex is strconv.Atoi without its allocated error when part is a field name.
+func parseIndex(part []byte) (int, error) {
+	if len(part) == 0 || part[0] > '9' {
+		return 0, errNotIndex
+	}
+	return strconv.Atoi(unsafe.String(unsafe.SliceData(part), len(part)))
 }
 
 var FieldsMasksZero *FieldsLimiter
@@ -505,7 +534,8 @@ func (dst *Holder) WriteJSONWithOverlay(w io.Writer, overlay Overlay) {
 }
 
 func (obj *Holder) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -608,7 +638,8 @@ func (dst *Holder_Empty) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Holder_Empty) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -701,7 +732,8 @@ func (dst *Holder_Num) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Holder_Num) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -800,7 +832,8 @@ func (dst *Holder_Raw) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Holder_Raw) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -905,7 +938,8 @@ func (dst *Holder_Ref) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Holder_Ref) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -920,7 +954,7 @@ func (obj *Holder_Ref) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer
 func (obj *Holder_Ref) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
 	if bytes.Equal(parts[1],byteLitRef) {
 		if obj.Ref == nil {
-			return nil, nil, fmt.Errorf("field Ref is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Ref.getValueUnsafePointer(parts[1:])
@@ -1011,7 +1045,8 @@ func (dst *Ref) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Ref) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {

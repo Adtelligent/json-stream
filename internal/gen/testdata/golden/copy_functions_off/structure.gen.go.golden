@@ -3,6 +3,7 @@ package fixture
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -198,6 +199,33 @@ func putSliceByte(slice []byte) {
 	sliceBytePool.Put(slice[:0])
 }
 
+var (
+	// errNotSet is returned for a right path to something the message does not hold.
+	errNotSet = errors.New("field is not set")
+
+	errNotIndex = errors.New("not an index")
+)
+
+// splitPath appends the segments of path to parts, the same ones bytes.Split returns.
+func splitPath(parts [][]byte, path []byte) [][]byte {
+	for {
+		i := bytes.IndexByte(path, '.')
+		if i < 0 {
+			return append(parts, path)
+		}
+		parts = append(parts, path[:i])
+		path = path[i+1:]
+	}
+}
+
+// parseIndex is strconv.Atoi without its allocated error when part is a field name.
+func parseIndex(part []byte) (int, error) {
+	if len(part) == 0 || part[0] > '9' {
+		return 0, errNotIndex
+	}
+	return strconv.Atoi(unsafe.String(unsafe.SliceData(part), len(part)))
+}
+
 var FieldsMasksZero *FieldsLimiter
 
 // FieldsMask is an interface that controls which fields are included during JSON marshaling.
@@ -317,7 +345,8 @@ func (dst *App) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *App) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -371,7 +400,8 @@ func (dst *Device) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Device) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -393,7 +423,7 @@ func (obj *Device) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 
 	if bytes.Equal(parts[1],byteLitGeo) {
 		if obj.Geo == nil {
-			return nil, nil, fmt.Errorf("field Geo is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Geo.getValueUnsafePointer(parts[1:])
@@ -405,10 +435,10 @@ func (obj *Device) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Ext), GetType("Device.Ext"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Ext) == 0 {
-				return nil, nil, fmt.Errorf("slice Ext is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Ext[0]), GetType("Device.Ext"), nil
 		}
@@ -435,7 +465,7 @@ func (obj *Device) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 			return nil, nil, fmt.Errorf("key not found in map Segments: %v", key)
 		}
 		if value == nil {
-			return nil, nil, fmt.Errorf("nil value for key %v in map Segments", key)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return value.getValueUnsafePointer(parts[2:])
@@ -448,7 +478,7 @@ func (obj *Device) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflec
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Val == nil {
-			return nil, nil, fmt.Errorf("field Val is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Val), GetType("Device.Val"), nil
 	}
@@ -480,7 +510,8 @@ func (dst *Geo) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Geo) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -541,7 +572,8 @@ func (dst *Imp) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Imp) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -593,10 +625,10 @@ func (obj *Imp) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.T
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Ext), GetType("Imp.Ext"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Ext) == 0 {
-				return nil, nil, fmt.Errorf("slice Ext is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Ext[0]), GetType("Imp.Ext"), nil
 		}
@@ -613,10 +645,10 @@ func (obj *Imp) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.T
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Battr), GetType("Imp.Battr"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Battr) == 0 {
-				return nil, nil, fmt.Errorf("slice Battr is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Battr[0]), GetType("Imp.Battr"), nil
 		}
@@ -649,7 +681,7 @@ func (obj *Imp) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.T
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Metadata == nil {
-			return nil, nil, fmt.Errorf("field Metadata is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Metadata), GetType("Imp.Metadata"), nil
 	}
@@ -681,7 +713,8 @@ func (dst *Publisher) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Publisher) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -705,10 +738,10 @@ func (obj *Publisher) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, ref
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Cat), GetType("Publisher.Cat"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Cat) == 0 {
-				return nil, nil, fmt.Errorf("slice Cat is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Cat[0]), GetType("Publisher.Cat"), nil
 		}
@@ -748,7 +781,8 @@ func (dst *Request) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Request) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -807,10 +841,10 @@ func (obj *Request) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, refle
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Cur), GetType("Request.Cur"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Cur) == 0 {
-				return nil, nil, fmt.Errorf("slice Cur is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Cur[0]), GetType("Request.Cur"), nil
 		}
@@ -827,13 +861,13 @@ func (obj *Request) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, refle
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Imp), GetType("Request.Imp"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Imp) == 0 {
-				return nil, nil, fmt.Errorf("slice Imp is empty")
+				return nil, nil, errNotSet
 			}
 			if obj.Imp[0] == nil {
-				return nil, nil, fmt.Errorf("nil element at index 0 in slice Imp")
+				return nil, nil, errNotSet
 			}
 			return obj.Imp[0].getValueUnsafePointer(parts[1:])
 		}
@@ -841,7 +875,7 @@ func (obj *Request) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, refle
 			return nil, nil, fmt.Errorf("invalid index for slice Imp: %d", index)
 		}
 		if obj.Imp[index] == nil {
-			return nil, nil, fmt.Errorf("nil element at index %d in slice Imp", index)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return obj.Imp[index].getValueUnsafePointer(parts[2:])
@@ -851,7 +885,7 @@ func (obj *Request) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, refle
 
 	if bytes.Equal(parts[1],byteLitDevice) {
 		if obj.Device == nil {
-			return nil, nil, fmt.Errorf("field Device is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Device.getValueUnsafePointer(parts[1:])
@@ -886,7 +920,8 @@ func (dst *Request_App) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Request_App) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -901,7 +936,7 @@ func (obj *Request_App) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointe
 func (obj *Request_App) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
 	if bytes.Equal(parts[1],byteLitApp) {
 		if obj.App == nil {
-			return nil, nil, fmt.Errorf("field App is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.App.getValueUnsafePointer(parts[1:])
@@ -936,7 +971,8 @@ func (dst *Request_Site) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Request_Site) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -951,7 +987,7 @@ func (obj *Request_Site) GetValueUnsafePointer(pathToField []byte) (unsafe.Point
 func (obj *Request_Site) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
 	if bytes.Equal(parts[1],byteLitSite) {
 		if obj.Site == nil {
-			return nil, nil, fmt.Errorf("field Site is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Site.getValueUnsafePointer(parts[1:])
@@ -986,7 +1022,8 @@ func (dst *Segment) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Segment) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -1040,7 +1077,8 @@ func (dst *Site) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Site) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {

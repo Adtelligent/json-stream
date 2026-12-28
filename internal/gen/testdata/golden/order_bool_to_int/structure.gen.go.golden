@@ -3,6 +3,7 @@ package fixture
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -198,6 +199,33 @@ func getSliceByte() []byte {
 
 func putSliceByte(slice []byte) {
 	sliceBytePool.Put(slice[:0])
+}
+
+var (
+	// errNotSet is returned for a right path to something the message does not hold.
+	errNotSet = errors.New("field is not set")
+
+	errNotIndex = errors.New("not an index")
+)
+
+// splitPath appends the segments of path to parts, the same ones bytes.Split returns.
+func splitPath(parts [][]byte, path []byte) [][]byte {
+	for {
+		i := bytes.IndexByte(path, '.')
+		if i < 0 {
+			return append(parts, path)
+		}
+		parts = append(parts, path[:i])
+		path = path[i+1:]
+	}
+}
+
+// parseIndex is strconv.Atoi without its allocated error when part is a field name.
+func parseIndex(part []byte) (int, error) {
+	if len(part) == 0 || part[0] > '9' {
+		return 0, errNotIndex
+	}
+	return strconv.Atoi(unsafe.String(unsafe.SliceData(part), len(part)))
 }
 
 var FieldsMasksZero *FieldsLimiter
@@ -588,7 +616,8 @@ func (dst *Order) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -606,7 +635,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Id == nil {
-			return nil, nil, fmt.Errorf("field Id is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Id), GetType("Order.Id"), nil
 	}
@@ -616,7 +645,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Total == nil {
-			return nil, nil, fmt.Errorf("field Total is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Total), GetType("Order.Total"), nil
 	}
@@ -626,7 +655,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Quantity == nil {
-			return nil, nil, fmt.Errorf("field Quantity is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Quantity), GetType("Order.Quantity"), nil
 	}
@@ -636,7 +665,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Paid == nil {
-			return nil, nil, fmt.Errorf("field Paid is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Paid), GetType("Order.Paid"), nil
 	}
@@ -646,7 +675,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Status == nil {
-			return nil, nil, fmt.Errorf("field Status is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Status), GetType("Order.Status"), nil
 	}
@@ -655,10 +684,10 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Tags), GetType("Order.Tags"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Tags) == 0 {
-				return nil, nil, fmt.Errorf("slice Tags is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Tags[0]), GetType("Order.Tags"), nil
 		}
@@ -675,10 +704,10 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Codes), GetType("Order.Codes"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Codes) == 0 {
-				return nil, nil, fmt.Errorf("slice Codes is empty")
+				return nil, nil, errNotSet
 			}
 			return unsafe.Pointer(&obj.Codes[0]), GetType("Order.Codes"), nil
 		}
@@ -695,13 +724,13 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 		if len(parts) < 3 {
 			return unsafe.Pointer(&obj.Items), GetType("Order.Items"), nil
 		}
-		index, err := strconv.Atoi(unsafe.String(unsafe.SliceData(parts[2]), len(parts[2])))
+		index, err := parseIndex(parts[2])
 		if err != nil {
 			if len(obj.Items) == 0 {
-				return nil, nil, fmt.Errorf("slice Items is empty")
+				return nil, nil, errNotSet
 			}
 			if obj.Items[0] == nil {
-				return nil, nil, fmt.Errorf("nil element at index 0 in slice Items")
+				return nil, nil, errNotSet
 			}
 			return obj.Items[0].getValueUnsafePointer(parts[1:])
 		}
@@ -709,7 +738,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("invalid index for slice Items: %d", index)
 		}
 		if obj.Items[index] == nil {
-			return nil, nil, fmt.Errorf("nil element at index %d in slice Items", index)
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 3 {
 			return obj.Items[index].getValueUnsafePointer(parts[2:])
@@ -738,7 +767,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 
 	if bytes.Equal(parts[1],byteLitCustomer) {
 		if obj.Customer == nil {
-			return nil, nil, fmt.Errorf("field Customer is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Customer.getValueUnsafePointer(parts[1:])
@@ -751,7 +780,7 @@ func (obj *Order) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Ext == nil {
-			return nil, nil, fmt.Errorf("field Ext is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Ext), GetType("Order.Ext"), nil
 	}
@@ -850,7 +879,8 @@ func (dst *Order_Channel) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Channel) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -868,7 +898,7 @@ func (obj *Order_Channel) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer,
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Name == nil {
-			return nil, nil, fmt.Errorf("field Name is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Name), GetType("Order_Channel.Name"), nil
 	}
@@ -878,7 +908,7 @@ func (obj *Order_Channel) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer,
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Region == nil {
-			return nil, nil, fmt.Errorf("field Region is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Region), GetType("Order_Channel.Region"), nil
 	}
@@ -991,7 +1021,8 @@ func (dst *Order_Customer) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Customer) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -1009,14 +1040,14 @@ func (obj *Order_Customer) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Name == nil {
-			return nil, nil, fmt.Errorf("field Name is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Name), GetType("Order_Customer.Name"), nil
 	}
 
 	if bytes.Equal(parts[1],byteLitGeo) {
 		if obj.Geo == nil {
-			return nil, nil, fmt.Errorf("field Geo is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Geo.getValueUnsafePointer(parts[1:])
@@ -1118,7 +1149,8 @@ func (dst *Order_Geo) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Geo) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -1136,7 +1168,7 @@ func (obj *Order_Geo) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, ref
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Country == nil {
-			return nil, nil, fmt.Errorf("field Country is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Country), GetType("Order_Geo.Country"), nil
 	}
@@ -1146,7 +1178,7 @@ func (obj *Order_Geo) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, ref
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Lat == nil {
-			return nil, nil, fmt.Errorf("field Lat is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Lat), GetType("Order_Geo.Lat"), nil
 	}
@@ -1245,7 +1277,8 @@ func (dst *Order_Item) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Item) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -1263,7 +1296,7 @@ func (obj *Order_Item) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, re
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Sku == nil {
-			return nil, nil, fmt.Errorf("field Sku is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Sku), GetType("Order_Item.Sku"), nil
 	}
@@ -1273,7 +1306,7 @@ func (obj *Order_Item) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, re
 			return nil, nil, fmt.Errorf("field %s is not a nested structure", parts[0])
 		}
 		if obj.Price == nil {
-			return nil, nil, fmt.Errorf("field Price is nil")
+			return nil, nil, errNotSet
 		}
 		return unsafe.Pointer(&obj.Price), GetType("Order_Item.Price"), nil
 	}
@@ -1357,7 +1390,8 @@ func (dst *Order_Kiosk) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Kiosk) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -1462,7 +1496,8 @@ func (dst *Order_Shop) MarshalJSON() ([]byte, error) {
 }
 
 func (obj *Order_Shop) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer, reflect.Type, error) {
-	parts := bytes.Split(pathToField, byteLitDot)
+	var buf [16][]byte // on the stack; a deeper path moves to the heap
+	parts := splitPath(buf[:0], pathToField)
 	// getValueUnsafePointer indexes parts[1], so a path naming only the root would
 	// panic with index out of range.
 	if len(parts) < 2 {
@@ -1477,7 +1512,7 @@ func (obj *Order_Shop) GetValueUnsafePointer(pathToField []byte) (unsafe.Pointer
 func (obj *Order_Shop) getValueUnsafePointer(parts [][]byte) (unsafe.Pointer, reflect.Type, error) {
 	if bytes.Equal(parts[1],byteLitShop) {
 		if obj.Shop == nil {
-			return nil, nil, fmt.Errorf("field Shop is nil")
+			return nil, nil, errNotSet
 		}
 		if len(parts) > 2 {
 			return obj.Shop.getValueUnsafePointer(parts[1:])
