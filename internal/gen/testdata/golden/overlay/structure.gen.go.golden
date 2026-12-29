@@ -35,6 +35,15 @@ const (
 	RedefineSet
 	// RedefineDrop means the field must be left at its zero value.
 	RedefineDrop
+	// RedefineCreate is RedefineKeep for a field that holds a message, with one
+	// difference: a message src does not have is copied from an empty one, and the
+	// redefiner is asked about each of its fields, so it can set them. A message src
+	// does have is copied as one that is touched, without sharing it.
+	//
+	// It is for a single message only: a list or a map is left at its zero value, as
+	// with RedefineDrop. Nor does it fill a oneof that holds nothing, which is up to a
+	// OneofFiller: the oneof has to get one member and no other.
+	RedefineCreate
 )
 
 // FieldRedefiner redefines a field's value while a message is being copied.
@@ -46,7 +55,8 @@ const (
 //   - src: Pointer to the source value.
 //   - dst: Pointer to the destination value.
 //
-// Write to dst only when returning RedefineSet.
+// Write to dst only when returning RedefineSet. src is read-only: inside a message made
+// by RedefineCreate it points into an empty message every copy shares.
 //
 // path and field are read-only, and must not be retained past the call. field is a
 // shared slice created once at package initialisation — writing through it corrupts
@@ -79,10 +89,32 @@ type SubtreeSharer interface {
 	SubtreeTouched(path, field []byte) bool
 }
 
+// OneofFiller is an optional interface of a redefiner that picks a member for an empty
+// oneof. Without it an empty oneof stays empty.
+type OneofFiller interface {
+	// FillOneof is asked about each member until it returns true. That member is then
+	// copied as if it were set but empty. A member holding a nil message counts as empty.
+	FillOneof(path, member []byte) bool
+}
+
+// oneofFiller returns redefiner as a OneofFiller, if it is one.
+func oneofFiller(redefiner FieldRedefiner) (OneofFiller, bool) {
+	filler, ok := redefiner.(OneofFiller)
+	return filler, ok
+}
+
 // shareSubtree reports whether the copy may alias this subtree instead of cloning it.
 func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
 	sharer, ok := redefiner.(SubtreeSharer)
 	return ok && !sharer.SubtreeTouched(path, field)
+}
+
+// orEmpty returns message, or empty when the source does not have it.
+func orEmpty[T any](message, empty *T) *T {
+	if message == nil {
+		return empty
+	}
+	return message
 }
 
 type NoOpFieldRedefiner struct{}
@@ -324,6 +356,17 @@ var OneofVariants = map[string][]func() any{
 	},
 }
 
+// The messages RedefineCreate and OverlayCreate start from, and the members an empty
+// oneof is filled from. They are only read.
+var (
+	emptyApp App
+	emptyDevice Device
+	emptyGeo Geo
+	emptyRequest_App Request_App
+	emptyRequest_Site Request_Site
+	emptySite Site
+)
+
 // OverlayAction is what an Overlay does with a field.
 type OverlayAction uint8
 
@@ -334,6 +377,11 @@ const (
 	OverlayDrop
 	// OverlaySet means the replacement value is written.
 	OverlaySet
+	// OverlayCreate is OverlayKeep for a field that holds a message, with one difference:
+	// a message that is not set is written as an empty one, and the overlay is asked about
+	// each of its fields, so OverlaySet can fill them. Touched has to report such a message
+	// as touched. It does not fill a oneof that holds nothing, see OverlayOneofFiller.
+	OverlayCreate
 )
 
 // Overlay changes a message while it is serialised, see WriteJSONWithOverlay.
@@ -352,12 +400,33 @@ type Overlay interface {
 
 	// Lookup returns what to do with the field at path. It is asked before the field is
 	// checked for being set, so OverlaySet can fill a field the message does not have. It
-	// is not asked about anything inside a message that is not set or was dropped.
+	// is not asked about anything inside a message that was dropped, or that is not set
+	// and not made by OverlayCreate.
 	//
 	// For OverlaySet the pointer leads to a value of the type of the field: for Tmax *int32
 	// it is a **int32. The value is only read. For an element of an indexed list only
 	// OverlayDrop has an effect.
 	Lookup(index int, path []byte) (OverlayAction, unsafe.Pointer)
+}
+
+// OverlayOneofFiller lets an Overlay fill a oneof the message left empty. It is optional:
+// without it an empty oneof stays empty and the overlay is not asked about its members.
+type OverlayOneofFiller interface {
+	// FillOneof is asked about each member of a oneof that holds nothing, with the path
+	// of the member. The first member it returns true for is written as if the oneof held
+	// it with its zero value, an empty message for a message: Lookup is asked about it
+	// and, for a message that Touched reports, about each of its fields. The other members
+	// are not asked about.
+	//
+	// A oneof holds nothing when it is nil, and when the member it holds is a message
+	// that is not set, a Site member with no site in it: nothing is written for either.
+	FillOneof(index int, path []byte) bool
+}
+
+// fillsOneofs reports whether the overlay is an OverlayOneofFiller.
+func fillsOneofs(overlay Overlay) bool {
+	_, ok := overlay.(OverlayOneofFiller)
+	return ok
 }
 
 // overlayPathPool holds pointers, as putting a slice into a pool allocates.
@@ -387,6 +456,24 @@ func overlaidMember[T any](overlay Overlay, index int, path []byte, field string
 		return *(*T)(replacement), true
 	}
 	return value, true
+}
+
+// overlaidMessage is overlaid for a pointer to a message, which OverlayCreate makes point
+// to empty when the message is not set.
+func overlaidMessage[T any](overlay Overlay, index int, path []byte, field string, value, empty *T) *T {
+	path = append(path, '.')
+	action, replacement := overlay.Lookup(index, append(path, field...))
+	switch action {
+	case OverlayDrop:
+		return nil
+	case OverlaySet:
+		return *(**T)(replacement)
+	case OverlayCreate:
+		if value == nil {
+			return empty
+		}
+	}
+	return value
 }
 
 func (src *App) copy(redefiner FieldRedefiner, wildcardPath []byte) *App {
@@ -516,7 +603,8 @@ func (src *Device) copy(redefiner FieldRedefiner, wildcardPath []byte) *Device {
 	if redefiner.Redefine("Device.Ua", wildcardPath, byteLitUa, unsafe.Pointer(&src.Ua), unsafe.Pointer(&dst.Ua)) == RedefineKeep {
 		dst.Ua = src.Ua
 	}
-	if redefiner.Redefine("Device.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+	switch redefiner.Redefine("Device.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) {
+	case RedefineKeep:
 		if src.Geo == nil {
 			dst.Geo = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitGeo) {
@@ -524,6 +612,8 @@ func (src *Device) copy(redefiner FieldRedefiner, wildcardPath []byte) *Device {
 		} else {
 			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 		}
+	case RedefineCreate:
+		dst.Geo = orEmpty(src.Geo, &emptyGeo).copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 	}
 	if redefiner.Redefine("Device.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
 		dst.Ext = append(dst.Ext[:0], src.Ext...)
@@ -573,7 +663,8 @@ func (dst *Device) CopyFrom(src *Device) {
 	if redefiner.Redefine("Device.Ua", wildcardPath, byteLitUa, unsafe.Pointer(&src.Ua), unsafe.Pointer(&dst.Ua)) == RedefineKeep {
 		dst.Ua = src.Ua
 	}
-	if redefiner.Redefine("Device.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+	switch redefiner.Redefine("Device.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) {
+	case RedefineKeep:
 		if src.Geo == nil {
 			dst.Geo = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitGeo) {
@@ -581,6 +672,8 @@ func (dst *Device) CopyFrom(src *Device) {
 		} else {
 			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 		}
+	case RedefineCreate:
+		dst.Geo = orEmpty(src.Geo, &emptyGeo).copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 	}
 	if redefiner.Redefine("Device.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
 		dst.Ext = append(dst.Ext[:0], src.Ext...)
@@ -1401,7 +1494,8 @@ func (src *Request) copy(redefiner FieldRedefiner, wildcardPath []byte) *Request
 			}
 		}
 	}
-	if redefiner.Redefine("Request.Device", wildcardPath, byteLitDevice, unsafe.Pointer(&src.Device), unsafe.Pointer(&dst.Device)) == RedefineKeep {
+	switch redefiner.Redefine("Request.Device", wildcardPath, byteLitDevice, unsafe.Pointer(&src.Device), unsafe.Pointer(&dst.Device)) {
+	case RedefineKeep:
 		if src.Device == nil {
 			dst.Device = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitDevice) {
@@ -1409,13 +1503,14 @@ func (src *Request) copy(redefiner FieldRedefiner, wildcardPath []byte) *Request
 		} else {
 			dst.Device = src.Device.copy(redefiner, append(wildcardPath, byteLitDotDevice...))
 		}
+	case RedefineCreate:
+		dst.Device = orEmpty(src.Device, &emptyDevice).copy(redefiner, append(wildcardPath, byteLitDotDevice...))
 	}
 
-	if src.DistributionchannelOneof != nil {
-		if v0, ok := src.DistributionchannelOneof.(*Request_App); ok && v0.App != nil {
+	if v0, ok := src.DistributionchannelOneof.(*Request_App); ok && v0.App != nil {
 			w0 := &Request_App{}
 			switch redefiner.Redefine("Request.App", wildcardPath, byteLitApp, unsafe.Pointer(&v0.App), unsafe.Pointer(&w0.App)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.DistributionchannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotApp...))
 			case RedefineSet:
 				dst.DistributionchannelOneof = w0
@@ -1423,14 +1518,34 @@ func (src *Request) copy(redefiner FieldRedefiner, wildcardPath []byte) *Request
 		} else if v1, ok := src.DistributionchannelOneof.(*Request_Site); ok && v1.Site != nil {
 			w1 := &Request_Site{}
 			switch redefiner.Redefine("Request.Site", wildcardPath, byteLitSite, unsafe.Pointer(&v1.Site), unsafe.Pointer(&w1.Site)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.DistributionchannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotSite...))
 			case RedefineSet:
 				dst.DistributionchannelOneof = w1
 			}
-		} else {
-			log.Printf("unknown DistributionchannelOneof %v", dst.DistributionchannelOneof)
+		} else if filler, ok := oneofFiller(redefiner); ok {
+		switch {
+		case filler.FillOneof(wildcardPath, byteLitApp):
+			w0 := &Request_App{}
+			switch redefiner.Redefine("Request.App", wildcardPath, byteLitApp, unsafe.Pointer(&emptyRequest_App.App), unsafe.Pointer(&w0.App)) {
+			case RedefineKeep, RedefineCreate:
+				w0.App = emptyApp.copy(redefiner, append(wildcardPath, byteLitDotApp...))
+				dst.DistributionchannelOneof = w0
+			case RedefineSet:
+				dst.DistributionchannelOneof = w0
+			}
+		case filler.FillOneof(wildcardPath, byteLitSite):
+			w1 := &Request_Site{}
+			switch redefiner.Redefine("Request.Site", wildcardPath, byteLitSite, unsafe.Pointer(&emptyRequest_Site.Site), unsafe.Pointer(&w1.Site)) {
+			case RedefineKeep, RedefineCreate:
+				w1.Site = emptySite.copy(redefiner, append(wildcardPath, byteLitDotSite...))
+				dst.DistributionchannelOneof = w1
+			case RedefineSet:
+				dst.DistributionchannelOneof = w1
+			}
 		}
+	} else if src.DistributionchannelOneof != nil {
+		log.Printf("unknown DistributionchannelOneof %v", dst.DistributionchannelOneof)
 	}
 
     return dst
@@ -1486,7 +1601,8 @@ func (dst *Request) CopyFrom(src *Request) {
 			}
 		}
 	}
-	if redefiner.Redefine("Request.Device", wildcardPath, byteLitDevice, unsafe.Pointer(&src.Device), unsafe.Pointer(&dst.Device)) == RedefineKeep {
+	switch redefiner.Redefine("Request.Device", wildcardPath, byteLitDevice, unsafe.Pointer(&src.Device), unsafe.Pointer(&dst.Device)) {
+	case RedefineKeep:
 		if src.Device == nil {
 			dst.Device = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitDevice) {
@@ -1494,13 +1610,14 @@ func (dst *Request) CopyFrom(src *Request) {
 		} else {
 			dst.Device = src.Device.copy(redefiner, append(wildcardPath, byteLitDotDevice...))
 		}
+	case RedefineCreate:
+		dst.Device = orEmpty(src.Device, &emptyDevice).copy(redefiner, append(wildcardPath, byteLitDotDevice...))
 	}
 
-	if src.DistributionchannelOneof != nil {
-		if v0, ok := src.DistributionchannelOneof.(*Request_App); ok && v0.App != nil {
+	if v0, ok := src.DistributionchannelOneof.(*Request_App); ok && v0.App != nil {
 			w0 := &Request_App{}
 			switch redefiner.Redefine("Request.App", wildcardPath, byteLitApp, unsafe.Pointer(&v0.App), unsafe.Pointer(&w0.App)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.DistributionchannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotApp...))
 			case RedefineSet:
 				dst.DistributionchannelOneof = w0
@@ -1508,14 +1625,34 @@ func (dst *Request) CopyFrom(src *Request) {
 		} else if v1, ok := src.DistributionchannelOneof.(*Request_Site); ok && v1.Site != nil {
 			w1 := &Request_Site{}
 			switch redefiner.Redefine("Request.Site", wildcardPath, byteLitSite, unsafe.Pointer(&v1.Site), unsafe.Pointer(&w1.Site)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.DistributionchannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotSite...))
 			case RedefineSet:
 				dst.DistributionchannelOneof = w1
 			}
-		} else {
-			log.Printf("unknown DistributionchannelOneof %v", dst.DistributionchannelOneof)
+		} else if filler, ok := oneofFiller(redefiner); ok {
+		switch {
+		case filler.FillOneof(wildcardPath, byteLitApp):
+			w0 := &Request_App{}
+			switch redefiner.Redefine("Request.App", wildcardPath, byteLitApp, unsafe.Pointer(&emptyRequest_App.App), unsafe.Pointer(&w0.App)) {
+			case RedefineKeep, RedefineCreate:
+				w0.App = emptyApp.copy(redefiner, append(wildcardPath, byteLitDotApp...))
+				dst.DistributionchannelOneof = w0
+			case RedefineSet:
+				dst.DistributionchannelOneof = w0
+			}
+		case filler.FillOneof(wildcardPath, byteLitSite):
+			w1 := &Request_Site{}
+			switch redefiner.Redefine("Request.Site", wildcardPath, byteLitSite, unsafe.Pointer(&emptyRequest_Site.Site), unsafe.Pointer(&w1.Site)) {
+			case RedefineKeep, RedefineCreate:
+				w1.Site = emptySite.copy(redefiner, append(wildcardPath, byteLitDotSite...))
+				dst.DistributionchannelOneof = w1
+			case RedefineSet:
+				dst.DistributionchannelOneof = w1
+			}
 		}
+	} else if src.DistributionchannelOneof != nil {
+		log.Printf("unknown DistributionchannelOneof %v", dst.DistributionchannelOneof)
 	}
 }
 
@@ -2099,7 +2236,7 @@ func (src *Site) copy(redefiner FieldRedefiner, wildcardPath []byte) *Site {
 	if redefiner.Redefine("Site.Domain", wildcardPath, byteLitDomain, unsafe.Pointer(&src.Domain), unsafe.Pointer(&dst.Domain)) == RedefineKeep {
 		dst.Domain = src.Domain
 	}
-	if redefiner.Redefine("Site.Publisher", wildcardPath, byteLitPublisher, unsafe.Pointer(&src.Publisher), unsafe.Pointer(&dst.Publisher)) == RedefineKeep {
+	if result := redefiner.Redefine("Site.Publisher", wildcardPath, byteLitPublisher, unsafe.Pointer(&src.Publisher), unsafe.Pointer(&dst.Publisher)); result == RedefineKeep || result == RedefineCreate {
 		dst.Publisher = *src.Publisher.copy(redefiner, append(wildcardPath, byteLitDotPublisher...))
 	}
 
@@ -2127,7 +2264,7 @@ func (dst *Site) CopyFrom(src *Site) {
 	if redefiner.Redefine("Site.Domain", wildcardPath, byteLitDomain, unsafe.Pointer(&src.Domain), unsafe.Pointer(&dst.Domain)) == RedefineKeep {
 		dst.Domain = src.Domain
 	}
-	if redefiner.Redefine("Site.Publisher", wildcardPath, byteLitPublisher, unsafe.Pointer(&src.Publisher), unsafe.Pointer(&dst.Publisher)) == RedefineKeep {
+	if result := redefiner.Redefine("Site.Publisher", wildcardPath, byteLitPublisher, unsafe.Pointer(&src.Publisher), unsafe.Pointer(&dst.Publisher)); result == RedefineKeep || result == RedefineCreate {
 		dst.Publisher = *src.Publisher.copy(redefiner, append(wildcardPath, byteLitDotPublisher...))
 	}
 }

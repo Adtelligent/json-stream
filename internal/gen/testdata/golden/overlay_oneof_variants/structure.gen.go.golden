@@ -34,6 +34,15 @@ const (
 	RedefineSet
 	// RedefineDrop means the field must be left at its zero value.
 	RedefineDrop
+	// RedefineCreate is RedefineKeep for a field that holds a message, with one
+	// difference: a message src does not have is copied from an empty one, and the
+	// redefiner is asked about each of its fields, so it can set them. A message src
+	// does have is copied as one that is touched, without sharing it.
+	//
+	// It is for a single message only: a list or a map is left at its zero value, as
+	// with RedefineDrop. Nor does it fill a oneof that holds nothing, which is up to a
+	// OneofFiller: the oneof has to get one member and no other.
+	RedefineCreate
 )
 
 // FieldRedefiner redefines a field's value while a message is being copied.
@@ -45,7 +54,8 @@ const (
 //   - src: Pointer to the source value.
 //   - dst: Pointer to the destination value.
 //
-// Write to dst only when returning RedefineSet.
+// Write to dst only when returning RedefineSet. src is read-only: inside a message made
+// by RedefineCreate it points into an empty message every copy shares.
 //
 // path and field are read-only, and must not be retained past the call. field is a
 // shared slice created once at package initialisation — writing through it corrupts
@@ -78,10 +88,32 @@ type SubtreeSharer interface {
 	SubtreeTouched(path, field []byte) bool
 }
 
+// OneofFiller is an optional interface of a redefiner that picks a member for an empty
+// oneof. Without it an empty oneof stays empty.
+type OneofFiller interface {
+	// FillOneof is asked about each member until it returns true. That member is then
+	// copied as if it were set but empty. A member holding a nil message counts as empty.
+	FillOneof(path, member []byte) bool
+}
+
+// oneofFiller returns redefiner as a OneofFiller, if it is one.
+func oneofFiller(redefiner FieldRedefiner) (OneofFiller, bool) {
+	filler, ok := redefiner.(OneofFiller)
+	return filler, ok
+}
+
 // shareSubtree reports whether the copy may alias this subtree instead of cloning it.
 func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
 	sharer, ok := redefiner.(SubtreeSharer)
 	return ok && !sharer.SubtreeTouched(path, field)
+}
+
+// orEmpty returns message, or empty when the source does not have it.
+func orEmpty[T any](message, empty *T) *T {
+	if message == nil {
+		return empty
+	}
+	return message
 }
 
 type NoOpFieldRedefiner struct{}
@@ -295,6 +327,15 @@ var OneofVariants = map[string][]func() any{
 	},
 }
 
+// The messages RedefineCreate and OverlayCreate start from, and the members an empty
+// oneof is filled from. They are only read.
+var (
+	emptyHolder_Num Holder_Num
+	emptyHolder_Raw Holder_Raw
+	emptyHolder_Ref Holder_Ref
+	emptyRef Ref
+)
+
 // OverlayAction is what an Overlay does with a field.
 type OverlayAction uint8
 
@@ -305,6 +346,11 @@ const (
 	OverlayDrop
 	// OverlaySet means the replacement value is written.
 	OverlaySet
+	// OverlayCreate is OverlayKeep for a field that holds a message, with one difference:
+	// a message that is not set is written as an empty one, and the overlay is asked about
+	// each of its fields, so OverlaySet can fill them. Touched has to report such a message
+	// as touched. It does not fill a oneof that holds nothing, see OverlayOneofFiller.
+	OverlayCreate
 )
 
 // Overlay changes a message while it is serialised, see WriteJSONWithOverlay.
@@ -323,12 +369,33 @@ type Overlay interface {
 
 	// Lookup returns what to do with the field at path. It is asked before the field is
 	// checked for being set, so OverlaySet can fill a field the message does not have. It
-	// is not asked about anything inside a message that is not set or was dropped.
+	// is not asked about anything inside a message that was dropped, or that is not set
+	// and not made by OverlayCreate.
 	//
 	// For OverlaySet the pointer leads to a value of the type of the field: for Tmax *int32
 	// it is a **int32. The value is only read. For an element of an indexed list only
 	// OverlayDrop has an effect.
 	Lookup(index int, path []byte) (OverlayAction, unsafe.Pointer)
+}
+
+// OverlayOneofFiller lets an Overlay fill a oneof the message left empty. It is optional:
+// without it an empty oneof stays empty and the overlay is not asked about its members.
+type OverlayOneofFiller interface {
+	// FillOneof is asked about each member of a oneof that holds nothing, with the path
+	// of the member. The first member it returns true for is written as if the oneof held
+	// it with its zero value, an empty message for a message: Lookup is asked about it
+	// and, for a message that Touched reports, about each of its fields. The other members
+	// are not asked about.
+	//
+	// A oneof holds nothing when it is nil, and when the member it holds is a message
+	// that is not set, a Site member with no site in it: nothing is written for either.
+	FillOneof(index int, path []byte) bool
+}
+
+// fillsOneofs reports whether the overlay is an OverlayOneofFiller.
+func fillsOneofs(overlay Overlay) bool {
+	_, ok := overlay.(OverlayOneofFiller)
+	return ok
 }
 
 // overlayPathPool holds pointers, as putting a slice into a pool allocates.
@@ -360,19 +427,36 @@ func overlaidMember[T any](overlay Overlay, index int, path []byte, field string
 	return value, true
 }
 
+// overlaidMessage is overlaid for a pointer to a message, which OverlayCreate makes point
+// to empty when the message is not set.
+func overlaidMessage[T any](overlay Overlay, index int, path []byte, field string, value, empty *T) *T {
+	path = append(path, '.')
+	action, replacement := overlay.Lookup(index, append(path, field...))
+	switch action {
+	case OverlayDrop:
+		return nil
+	case OverlaySet:
+		return *(**T)(replacement)
+	case OverlayCreate:
+		if value == nil {
+			return empty
+		}
+	}
+	return value
+}
+
 func (src *Holder) copy(redefiner FieldRedefiner, wildcardPath []byte) *Holder {
     dst := AcquireHolder()
 	if redefiner.Redefine("Holder.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
 
-	if src.Kind != nil {
-		if v0, ok := src.Kind.(*Holder_Empty); ok {
+	if v0, ok := src.Kind.(*Holder_Empty); ok {
 			dst.Kind = v0.copy(redefiner, wildcardPath)
 		} else if v1, ok := src.Kind.(*Holder_Num); ok {
 			w1 := &Holder_Num{}
 			switch redefiner.Redefine("Holder.Num", wildcardPath, byteLitNum, unsafe.Pointer(&v1.Num), unsafe.Pointer(&w1.Num)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.Kind = v1.copy(redefiner, append(wildcardPath, byteLitDotNum...))
 			case RedefineSet:
 				dst.Kind = w1
@@ -380,7 +464,7 @@ func (src *Holder) copy(redefiner FieldRedefiner, wildcardPath []byte) *Holder {
 		} else if v2, ok := src.Kind.(*Holder_Raw); ok {
 			w2 := &Holder_Raw{}
 			switch redefiner.Redefine("Holder.Raw", wildcardPath, byteLitRaw, unsafe.Pointer(&v2.Raw), unsafe.Pointer(&w2.Raw)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.Kind = v2.copy(redefiner, append(wildcardPath, byteLitDotRaw...))
 			case RedefineSet:
 				dst.Kind = w2
@@ -388,14 +472,37 @@ func (src *Holder) copy(redefiner FieldRedefiner, wildcardPath []byte) *Holder {
 		} else if v3, ok := src.Kind.(*Holder_Ref); ok && v3.Ref != nil {
 			w3 := &Holder_Ref{}
 			switch redefiner.Redefine("Holder.Ref", wildcardPath, byteLitRef, unsafe.Pointer(&v3.Ref), unsafe.Pointer(&w3.Ref)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.Kind = v3.copy(redefiner, append(wildcardPath, byteLitDotRef...))
 			case RedefineSet:
 				dst.Kind = w3
 			}
-		} else {
-			log.Printf("unknown Kind %v", dst.Kind)
+		} else if filler, ok := oneofFiller(redefiner); ok {
+		switch {
+		case filler.FillOneof(wildcardPath, byteLitNum):
+			w1 := &Holder_Num{}
+			switch redefiner.Redefine("Holder.Num", wildcardPath, byteLitNum, unsafe.Pointer(&emptyHolder_Num.Num), unsafe.Pointer(&w1.Num)) {
+			case RedefineKeep, RedefineCreate, RedefineSet:
+				dst.Kind = w1
+			}
+		case filler.FillOneof(wildcardPath, byteLitRaw):
+			w2 := &Holder_Raw{}
+			switch redefiner.Redefine("Holder.Raw", wildcardPath, byteLitRaw, unsafe.Pointer(&emptyHolder_Raw.Raw), unsafe.Pointer(&w2.Raw)) {
+			case RedefineKeep, RedefineCreate, RedefineSet:
+				dst.Kind = w2
+			}
+		case filler.FillOneof(wildcardPath, byteLitRef):
+			w3 := &Holder_Ref{}
+			switch redefiner.Redefine("Holder.Ref", wildcardPath, byteLitRef, unsafe.Pointer(&emptyHolder_Ref.Ref), unsafe.Pointer(&w3.Ref)) {
+			case RedefineKeep, RedefineCreate:
+				w3.Ref = emptyRef.copy(redefiner, append(wildcardPath, byteLitDotRef...))
+				dst.Kind = w3
+			case RedefineSet:
+				dst.Kind = w3
+			}
 		}
+	} else if src.Kind != nil {
+		log.Printf("unknown Kind %v", dst.Kind)
 	}
 	if redefiner.Redefine("Holder.Tail", wildcardPath, byteLitTail, unsafe.Pointer(&src.Tail), unsafe.Pointer(&dst.Tail)) == RedefineKeep {
 		dst.Tail = src.Tail
@@ -423,13 +530,12 @@ func (dst *Holder) CopyFrom(src *Holder) {
 		dst.Name = src.Name
 	}
 
-	if src.Kind != nil {
-		if v0, ok := src.Kind.(*Holder_Empty); ok {
+	if v0, ok := src.Kind.(*Holder_Empty); ok {
 			dst.Kind = v0.copy(redefiner, wildcardPath)
 		} else if v1, ok := src.Kind.(*Holder_Num); ok {
 			w1 := &Holder_Num{}
 			switch redefiner.Redefine("Holder.Num", wildcardPath, byteLitNum, unsafe.Pointer(&v1.Num), unsafe.Pointer(&w1.Num)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.Kind = v1.copy(redefiner, append(wildcardPath, byteLitDotNum...))
 			case RedefineSet:
 				dst.Kind = w1
@@ -437,7 +543,7 @@ func (dst *Holder) CopyFrom(src *Holder) {
 		} else if v2, ok := src.Kind.(*Holder_Raw); ok {
 			w2 := &Holder_Raw{}
 			switch redefiner.Redefine("Holder.Raw", wildcardPath, byteLitRaw, unsafe.Pointer(&v2.Raw), unsafe.Pointer(&w2.Raw)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.Kind = v2.copy(redefiner, append(wildcardPath, byteLitDotRaw...))
 			case RedefineSet:
 				dst.Kind = w2
@@ -445,14 +551,37 @@ func (dst *Holder) CopyFrom(src *Holder) {
 		} else if v3, ok := src.Kind.(*Holder_Ref); ok && v3.Ref != nil {
 			w3 := &Holder_Ref{}
 			switch redefiner.Redefine("Holder.Ref", wildcardPath, byteLitRef, unsafe.Pointer(&v3.Ref), unsafe.Pointer(&w3.Ref)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.Kind = v3.copy(redefiner, append(wildcardPath, byteLitDotRef...))
 			case RedefineSet:
 				dst.Kind = w3
 			}
-		} else {
-			log.Printf("unknown Kind %v", dst.Kind)
+		} else if filler, ok := oneofFiller(redefiner); ok {
+		switch {
+		case filler.FillOneof(wildcardPath, byteLitNum):
+			w1 := &Holder_Num{}
+			switch redefiner.Redefine("Holder.Num", wildcardPath, byteLitNum, unsafe.Pointer(&emptyHolder_Num.Num), unsafe.Pointer(&w1.Num)) {
+			case RedefineKeep, RedefineCreate, RedefineSet:
+				dst.Kind = w1
+			}
+		case filler.FillOneof(wildcardPath, byteLitRaw):
+			w2 := &Holder_Raw{}
+			switch redefiner.Redefine("Holder.Raw", wildcardPath, byteLitRaw, unsafe.Pointer(&emptyHolder_Raw.Raw), unsafe.Pointer(&w2.Raw)) {
+			case RedefineKeep, RedefineCreate, RedefineSet:
+				dst.Kind = w2
+			}
+		case filler.FillOneof(wildcardPath, byteLitRef):
+			w3 := &Holder_Ref{}
+			switch redefiner.Redefine("Holder.Ref", wildcardPath, byteLitRef, unsafe.Pointer(&emptyHolder_Ref.Ref), unsafe.Pointer(&w3.Ref)) {
+			case RedefineKeep, RedefineCreate:
+				w3.Ref = emptyRef.copy(redefiner, append(wildcardPath, byteLitDotRef...))
+				dst.Kind = w3
+			case RedefineSet:
+				dst.Kind = w3
+			}
 		}
+	} else if src.Kind != nil {
+		log.Printf("unknown Kind %v", dst.Kind)
 	}
 	if redefiner.Redefine("Holder.Tail", wildcardPath, byteLitTail, unsafe.Pointer(&src.Tail), unsafe.Pointer(&dst.Tail)) == RedefineKeep {
 		dst.Tail = src.Tail

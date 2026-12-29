@@ -75,10 +75,20 @@ type myInterfaceFieldDecoderOrder_Kiosk_ struct {
 
 func (d myInterfaceFieldDecoderOrder_Kiosk_) GetFieldName() string { return d.fieldName }
 
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
 func (d myInterfaceFieldDecoderOrder_Kiosk_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isOrder_ChannelOneof)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Order_Kiosk); ok {
+			*oneof = nil
+		}
+		return
+	}
 	instance := new(Order_Kiosk)
 	iter.ReadVal(&instance.Kiosk)
-	*((*isOrder_ChannelOneof)(ptr)) = instance
+	*oneof = instance
 }
 type myInterfaceFieldDecoderOrder_Shop_ struct {
 	defaultDecoder jsoniter.ValDecoder
@@ -87,10 +97,20 @@ type myInterfaceFieldDecoderOrder_Shop_ struct {
 
 func (d myInterfaceFieldDecoderOrder_Shop_) GetFieldName() string { return d.fieldName }
 
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
 func (d myInterfaceFieldDecoderOrder_Shop_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isOrder_ChannelOneof)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Order_Shop); ok {
+			*oneof = nil
+		}
+		return
+	}
 	instance := new(Order_Shop)
 	iter.ReadVal(&instance.Shop)
-	*((*isOrder_ChannelOneof)(ptr)) = instance
+	*oneof = instance
 }
 func (ext *customExtension) CreateMapKeyDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
 func (ext *customExtension) CreateMapKeyEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }

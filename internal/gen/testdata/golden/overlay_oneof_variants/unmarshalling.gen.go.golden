@@ -87,10 +87,20 @@ type myInterfaceFieldDecoderHolder_Num_ struct {
 
 func (d myInterfaceFieldDecoderHolder_Num_) GetFieldName() string { return d.fieldName }
 
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
 func (d myInterfaceFieldDecoderHolder_Num_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isHolder_Kind)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Holder_Num); ok {
+			*oneof = nil
+		}
+		return
+	}
 	instance := new(Holder_Num)
 	iter.ReadVal(&instance.Num)
-	*((*isHolder_Kind)(ptr)) = instance
+	*oneof = instance
 }
 type myInterfaceFieldDecoderHolder_Raw_ struct {
 	defaultDecoder jsoniter.ValDecoder
@@ -99,10 +109,20 @@ type myInterfaceFieldDecoderHolder_Raw_ struct {
 
 func (d myInterfaceFieldDecoderHolder_Raw_) GetFieldName() string { return d.fieldName }
 
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
 func (d myInterfaceFieldDecoderHolder_Raw_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isHolder_Kind)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Holder_Raw); ok {
+			*oneof = nil
+		}
+		return
+	}
 	instance := new(Holder_Raw)
 	iter.ReadVal(&instance.Raw)
-	*((*isHolder_Kind)(ptr)) = instance
+	*oneof = instance
 }
 type myInterfaceFieldDecoderHolder_Ref_ struct {
 	defaultDecoder jsoniter.ValDecoder
@@ -111,10 +131,20 @@ type myInterfaceFieldDecoderHolder_Ref_ struct {
 
 func (d myInterfaceFieldDecoderHolder_Ref_) GetFieldName() string { return d.fieldName }
 
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
 func (d myInterfaceFieldDecoderHolder_Ref_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isHolder_Kind)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Holder_Ref); ok {
+			*oneof = nil
+		}
+		return
+	}
 	instance := new(Holder_Ref)
 	iter.ReadVal(&instance.Ref)
-	*((*isHolder_Kind)(ptr)) = instance
+	*oneof = instance
 }
 func (ext *customExtension) CreateMapKeyDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
 func (ext *customExtension) CreateMapKeyEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }

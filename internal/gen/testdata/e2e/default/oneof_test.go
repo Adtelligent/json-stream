@@ -70,3 +70,28 @@ func TestMarshalOfAOneofWhoseVariantWritesNothingIsValidJSON(t *testing.T) {
 		})
 	}
 }
+
+// A null site or app is one the request does not have: it neither fills the oneof nor
+// takes the place of the other, whichever comes first.
+func TestParsingANullSiteOrAppLeavesTheOther(t *testing.T) {
+	site := &Request_Site{Site: &Site{Id: "s"}}
+	app := &Request_App{App: &App{Bundle: "b"}}
+	for _, tc := range []struct {
+		json string
+		want isRequest_DistributionchannelOneof
+	}{
+		{`{"id":"1","site":{"id":"s"},"app":null}`, site},
+		{`{"id":"1","app":null,"site":{"id":"s"}}`, site},
+		{`{"id":"1","app":{"bundle":"b"},"site":null}`, app},
+		{`{"id":"1","site":null,"app":{"bundle":"b"}}`, app},
+		{`{"id":"1","site":null}`, nil},
+		{`{"id":"1","app":null}`, nil},
+		{`{"id":"1","site":null,"app":null}`, nil},
+	} {
+		var got Request
+		if err := UnmarshalJson([]byte(tc.json), &got); err != nil {
+			t.Fatalf("%s: %v", tc.json, err)
+		}
+		requireSameRequest(t, &got, &Request{Id: "1", DistributionchannelOneof: tc.want})
+	}
+}

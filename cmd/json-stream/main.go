@@ -21,6 +21,7 @@ var (
 	bytesStringFields     = flag.Bool("bytesStringFields", false, "treat all []byte fields as JSON strings in all structs")
 	overlayConfig         = flag.String("overlay", "", "path to JSON config with the messages to generate WriteJSONWithOverlay for, each with its repeated fields whose elements are addressed by index")
 	bytesStringFieldsConf = flag.String("bytesStringFieldsConfig", "", "path to JSON config with []byte fields treated as JSON strings")
+	strictOneofsConfig    = flag.String("strictOneofs", "", "path to JSON config with the oneof fields, by message, that fail to parse when a document gives two of their members; every other oneof keeps the member given last")
 )
 
 func main() {
@@ -35,7 +36,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	overlay, err := readOverlay()
+	overlay, err := readConfig("overlay", *overlayConfig)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	strictOneofs, err := readConfig("strictOneofs", *strictOneofsConfig)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -50,6 +56,7 @@ func main() {
 		HasCopyFunctions: *copyFunctionsFeature,
 		Policy:           policy,
 		Overlay:          overlay,
+		StrictOneofs:     strictOneofs,
 	})
 	if err != nil {
 		log.Fatalf("failed to generate: %s", err)
@@ -122,15 +129,15 @@ func readFieldPolicy() (gen.FieldPolicy, error) {
 	return gen.NewFieldPolicy(settings), nil
 }
 
-func readOverlay() (map[string][]string, error) {
-	if *overlayConfig == "" {
+func readConfig(flagName, path string) (map[string][]string, error) {
+	if path == "" {
 		return nil, nil
 	}
-	overlay, err := readFieldsConfig(*overlayConfig)
+	config, err := readFieldsConfig(path)
 	if err != nil {
-		return nil, fmt.Errorf("-overlay=%s: %w", *overlayConfig, err)
+		return nil, fmt.Errorf("-%s=%s: %w", flagName, path, err)
 	}
-	return overlay, nil
+	return config, nil
 }
 
 func readFieldsConfig(path string) (map[string][]string, error) {
