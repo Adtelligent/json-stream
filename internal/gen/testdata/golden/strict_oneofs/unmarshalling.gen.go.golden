@@ -1,0 +1,372 @@
+package fixture
+
+import (
+	"unsafe"
+	"reflect"
+	jsoniter "github.com/json-iterator/go"
+	"github.com/modern-go/reflect2"
+)
+
+// jsonAPI is this package's own frozen jsoniter config. It must not be
+// jsoniter.ConfigCompatibleWithStandardLibrary: that is a process-wide singleton, so
+// registering our extension on it would change JSON decoding for every other
+// package in the binary that uses the same config.
+var jsonAPI = jsoniter.Config{
+	EscapeHTML:             true,
+	SortMapKeys:            true,
+	ValidateJsonRawMessage: true,
+}.Froze()
+
+func init() {
+	jsonAPI.RegisterExtension(&customExtension{})
+}
+
+func UnmarshalJson(data []byte, v interface{}) error {
+	return jsonAPI.Unmarshal(data, v)
+}
+
+type customExtension struct{}
+
+func (ext *customExtension) UpdateStructDescriptor(structDescriptor *jsoniter.StructDescriptor) {
+	if structDescriptor.Type.String() == "fixture.Asset" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "Kind" {
+				baseLevel := len(structDescriptor.Fields) + 1
+				binding_Kind_Asset_Num := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"num"},
+					ToNames: []string{"num"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderAsset_Num_{defaultDecoder: field.Decoder, fieldName: "num"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Kind_Asset_Num).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Kind_Asset_Num)
+				baseLevel++
+				binding_Kind_Asset_Text := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"text"},
+					ToNames: []string{"text"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderAsset_Text_{defaultDecoder: field.Decoder, fieldName: "text"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Kind_Asset_Text).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Kind_Asset_Text)
+				baseLevel++
+				binding_Kind_Asset_Title := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"title"},
+					ToNames: []string{"title"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderAsset_Title_{defaultDecoder: field.Decoder, fieldName: "title"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Kind_Asset_Title).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Kind_Asset_Title)
+				baseLevel++
+
+			}
+		}
+	}
+	if structDescriptor.Type.String() == "fixture.Bid" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "Markup" {
+				baseLevel := len(structDescriptor.Fields) + 1
+				binding_Markup_Bid_Adm := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"adm"},
+					ToNames: []string{"adm"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderBid_Adm_{defaultDecoder: field.Decoder, fieldName: "adm"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Markup_Bid_Adm).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Markup_Bid_Adm)
+				baseLevel++
+				binding_Markup_Bid_Native := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"native"},
+					ToNames: []string{"native"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderBid_Native_{defaultDecoder: field.Decoder, fieldName: "native"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Markup_Bid_Native).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Markup_Bid_Native)
+				baseLevel++
+
+			}
+		}
+	}
+	if structDescriptor.Type.String() == "fixture.Request" {
+		for _, field := range structDescriptor.Fields {
+			if field.Field.Name() == "Channel" {
+				baseLevel := len(structDescriptor.Fields) + 1
+				binding_Channel_Request_App := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"app"},
+					ToNames: []string{"app"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderRequest_App_{defaultDecoder: field.Decoder, fieldName: "app"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Channel_Request_App).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Channel_Request_App)
+				baseLevel++
+				binding_Channel_Request_Site := &jsoniter.Binding{
+					Field: field.Field,
+					FromNames: []string{"site"},
+					ToNames: []string{"site"},
+					Encoder: field.Encoder,
+					Decoder: myInterfaceFieldDecoderRequest_Site_{defaultDecoder: field.Decoder, fieldName: "site"},
+				}
+				{
+					rv := reflect.ValueOf(binding_Channel_Request_Site).Elem()
+					lf := rv.FieldByName("levels")
+					reflect.NewAt(lf.Type(), unsafe.Pointer(lf.UnsafeAddr())).Elem().Set(reflect.ValueOf([]int{baseLevel}))
+				}
+				structDescriptor.Fields = append(structDescriptor.Fields, binding_Channel_Request_Site)
+				baseLevel++
+
+			}
+		}
+	}
+
+}
+type myInterfaceFieldDecoderAsset_Num_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderAsset_Num_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderAsset_Num_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isAsset_Kind)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Asset_Num); ok {
+			*oneof = nil
+		}
+		return
+	}
+	switch (*oneof).(type) {
+	case nil, *Asset_Num:
+	case *Asset_Text:
+		iter.ReportError("oneof", "both \"text\" and \"num\" are given, only one of them is allowed")
+		return
+	case *Asset_Title:
+		iter.ReportError("oneof", "both \"title\" and \"num\" are given, only one of them is allowed")
+		return
+	default:
+		iter.ReportError("oneof", "\"num\" is given, but the oneof already holds another member")
+		return
+	}
+	instance := new(Asset_Num)
+	iter.ReadVal(&instance.Num)
+	*oneof = instance
+}
+type myInterfaceFieldDecoderAsset_Text_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderAsset_Text_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderAsset_Text_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isAsset_Kind)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Asset_Text); ok {
+			*oneof = nil
+		}
+		return
+	}
+	switch (*oneof).(type) {
+	case nil, *Asset_Text:
+	case *Asset_Num:
+		iter.ReportError("oneof", "both \"num\" and \"text\" are given, only one of them is allowed")
+		return
+	case *Asset_Title:
+		iter.ReportError("oneof", "both \"title\" and \"text\" are given, only one of them is allowed")
+		return
+	default:
+		iter.ReportError("oneof", "\"text\" is given, but the oneof already holds another member")
+		return
+	}
+	instance := new(Asset_Text)
+	iter.ReadVal(&instance.Text)
+	*oneof = instance
+}
+type myInterfaceFieldDecoderAsset_Title_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderAsset_Title_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderAsset_Title_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isAsset_Kind)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Asset_Title); ok {
+			*oneof = nil
+		}
+		return
+	}
+	switch (*oneof).(type) {
+	case nil, *Asset_Title:
+	case *Asset_Num:
+		iter.ReportError("oneof", "both \"num\" and \"title\" are given, only one of them is allowed")
+		return
+	case *Asset_Text:
+		iter.ReportError("oneof", "both \"text\" and \"title\" are given, only one of them is allowed")
+		return
+	default:
+		iter.ReportError("oneof", "\"title\" is given, but the oneof already holds another member")
+		return
+	}
+	instance := new(Asset_Title)
+	iter.ReadVal(&instance.Title)
+	*oneof = instance
+}
+type myInterfaceFieldDecoderBid_Adm_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderBid_Adm_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderBid_Adm_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isBid_Markup)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Bid_Adm); ok {
+			*oneof = nil
+		}
+		return
+	}
+	instance := new(Bid_Adm)
+	iter.ReadVal(&instance.Adm)
+	*oneof = instance
+}
+type myInterfaceFieldDecoderBid_Native_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderBid_Native_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderBid_Native_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isBid_Markup)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Bid_Native); ok {
+			*oneof = nil
+		}
+		return
+	}
+	instance := new(Bid_Native)
+	iter.ReadVal(&instance.Native)
+	*oneof = instance
+}
+type myInterfaceFieldDecoderRequest_App_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderRequest_App_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderRequest_App_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isRequest_Channel)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Request_App); ok {
+			*oneof = nil
+		}
+		return
+	}
+	switch (*oneof).(type) {
+	case nil, *Request_App:
+	case *Request_Site:
+		iter.ReportError("oneof", "both \"site\" and \"app\" are given, only one of them is allowed")
+		return
+	default:
+		iter.ReportError("oneof", "\"app\" is given, but the oneof already holds another member")
+		return
+	}
+	instance := new(Request_App)
+	iter.ReadVal(&instance.App)
+	*oneof = instance
+}
+type myInterfaceFieldDecoderRequest_Site_ struct {
+	defaultDecoder jsoniter.ValDecoder
+	fieldName string
+}
+
+func (d myInterfaceFieldDecoderRequest_Site_) GetFieldName() string { return d.fieldName }
+
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
+func (d myInterfaceFieldDecoderRequest_Site_) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
+	oneof := (*isRequest_Channel)(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*Request_Site); ok {
+			*oneof = nil
+		}
+		return
+	}
+	switch (*oneof).(type) {
+	case nil, *Request_Site:
+	case *Request_App:
+		iter.ReportError("oneof", "both \"app\" and \"site\" are given, only one of them is allowed")
+		return
+	default:
+		iter.ReportError("oneof", "\"site\" is given, but the oneof already holds another member")
+		return
+	}
+	instance := new(Request_Site)
+	iter.ReadVal(&instance.Site)
+	*oneof = instance
+}
+func (ext *customExtension) CreateMapKeyDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
+func (ext *customExtension) CreateMapKeyEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+func (ext *customExtension) CreateDecoder(typ reflect2.Type) jsoniter.ValDecoder { return nil }
+func (ext *customExtension) CreateEncoder(typ reflect2.Type) jsoniter.ValEncoder { return nil }
+func (ext *customExtension) DecorateDecoder(typ reflect2.Type, decoder jsoniter.ValDecoder) jsoniter.ValDecoder {
+	return decoder
+}
+func (ext *customExtension) DecorateEncoder(typ reflect2.Type, encoder jsoniter.ValEncoder) jsoniter.ValEncoder {
+	return encoder
+}

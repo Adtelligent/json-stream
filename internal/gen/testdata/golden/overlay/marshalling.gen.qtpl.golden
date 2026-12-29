@@ -102,7 +102,7 @@
 			"ua":{%q= fUa %}
 			{% code comma = true %}
 		{% endif %}
-{% code fGeo := overlaid(overlay, index, path, "Geo", d.Geo) %}
+{% code fGeo := overlaidMessage(overlay, index, path, "Geo", d.Geo, &emptyGeo) %}
 {% if fGeo != nil %}
 			{% if comma %} , {% endif %}
 			"geo":{% code fGeoPath := append(path, ".Geo"...) %}{% code fGeoTouched := overlay.Touched(index, fGeoPath) %}{% if fGeoTouched %}{%= geoJSONWithOverlay(fGeo, overlay, index, fGeoPath) %}{% else %}{%= geoJSON(fGeo, FieldsMasksZero) %}{% endif %}
@@ -553,19 +553,23 @@
 			{% if isElemTouched %}{%= impJSONWithOverlay(v, overlay, i, elemPath) %}{% else %}{%= impJSON(v, FieldsMasksZero) %}{% endif %}
 {% endfor %}
 {% if fImpOpen %} ] {% endif %}
-{% code fDevice := overlaid(overlay, index, path, "Device", d.Device) %}
+{% code fDevice := overlaidMessage(overlay, index, path, "Device", d.Device, &emptyDevice) %}
 
 			{% if comma %} , {% endif %}
 			"device":{% code fDevicePath := append(path, ".Device"...) %}{% code fDeviceTouched := overlay.Touched(index, fDevicePath) %}{% if fDevice != nil %}{% if fDeviceTouched %}{%= deviceJSONWithOverlay(fDevice, overlay, index, fDevicePath) %}{% else %}{%= deviceJSON(fDevice, FieldsMasksZero) %}{% endif %}{% else %}null{% endif %}
 			{% code comma = true %}
 		
-{% if d.DistributionchannelOneof != nil %}{% if v0, ok := d.DistributionchannelOneof.(*Request_App); ok %}
+{% if v0, ok := d.DistributionchannelOneof.(*Request_App); ok && (v0.App != nil || !fillsOneofs(overlay)) %}
 				{% if m0, ok := overlaidMember(overlay, index, path, "App", v0.App); ok && m0 != nil %}{% if comma %} , {% endif %}"app":{% code m0Path := append(path, ".App"...) %}{% code m0Touched := overlay.Touched(index, m0Path) %}{% if m0Touched %}{%= appJSONWithOverlay(m0, overlay, index, m0Path) %}{% else %}{%= appJSON(m0, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
-			{% elseif v1, ok := d.DistributionchannelOneof.(*Request_Site); ok %}
+			{% elseif v1, ok := d.DistributionchannelOneof.(*Request_Site); ok && (v1.Site != nil || !fillsOneofs(overlay)) %}
 				{% if m1, ok := overlaidMember(overlay, index, path, "Site", v1.Site); ok && m1 != nil %}{% if comma %} , {% endif %}"site":{% code m1Path := append(path, ".Site"...) %}{% code m1Touched := overlay.Touched(index, m1Path) %}{% if m1Touched %}{%= siteJSONWithOverlay(m1, overlay, index, m1Path) %}{% else %}{%= siteJSON(m1, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
-			{% else %}
+			{% elseif filler, ok := overlay.(OverlayOneofFiller); ok %}
+				{% if filler.FillOneof(index, append(path, ".App"...)) %}{% if m0, ok := overlaidMember(overlay, index, path, "App", &emptyApp); ok && m0 != nil %}{% if comma %} , {% endif %}"app":{% code m0Path := append(path, ".App"...) %}{% code m0Touched := overlay.Touched(index, m0Path) %}{% if m0Touched %}{%= appJSONWithOverlay(m0, overlay, index, m0Path) %}{% else %}{%= appJSON(m0, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
+				{% elseif filler.FillOneof(index, append(path, ".Site"...)) %}{% if m1, ok := overlaidMember(overlay, index, path, "Site", &emptySite); ok && m1 != nil %}{% if comma %} , {% endif %}"site":{% code m1Path := append(path, ".Site"...) %}{% code m1Touched := overlay.Touched(index, m1Path) %}{% if m1Touched %}{%= siteJSONWithOverlay(m1, overlay, index, m1Path) %}{% else %}{%= siteJSON(m1, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
+				{% endif %}
+			{% elseif d.DistributionchannelOneof != nil %}
 				{%code log.Printf("openrtb: unknown implementor for oneof field d.DistributionchannelOneof, omitting it. Value: %+v", d.DistributionchannelOneof) %}
-			{% endif %}{% endif %}
+			{% endif %}
 	}
 	{% endfunc %}
 

@@ -39,17 +39,21 @@
 			"name":{%q= fName %}
 			{% code comma = true %}
 		{% endif %}
-{% if d.Kind != nil %}{% if v0, ok := d.Kind.(*Holder_Empty); ok %}
+{% if v0, ok := d.Kind.(*Holder_Empty); ok %}
 				{%= holder_EmptyJSON(v0, FieldsMasksZero) %}
 			{% elseif v1, ok := d.Kind.(*Holder_Num); ok %}
 				{% if m1, ok := overlaidMember(overlay, index, path, "Num", v1.Num); ok %}{% if comma %} , {% endif %}"num":{%d= int(m1) %}{% code comma = true %}{% endif %}
 			{% elseif v2, ok := d.Kind.(*Holder_Raw); ok %}
 				{%= holder_RawJSON(v2, FieldsMasksZero) %}
-			{% elseif v3, ok := d.Kind.(*Holder_Ref); ok %}
+			{% elseif v3, ok := d.Kind.(*Holder_Ref); ok && (v3.Ref != nil || !fillsOneofs(overlay)) %}
 				{% if m3, ok := overlaidMember(overlay, index, path, "Ref", v3.Ref); ok && m3 != nil %}{% if comma %} , {% endif %}"ref":{% code m3Path := append(path, ".Ref"...) %}{% code m3Touched := overlay.Touched(index, m3Path) %}{% if m3Touched %}{%= refJSONWithOverlay(m3, overlay, index, m3Path) %}{% else %}{%= refJSON(m3, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
-			{% else %}
+			{% elseif filler, ok := overlay.(OverlayOneofFiller); ok %}
+				{% if filler.FillOneof(index, append(path, ".Num"...)) %}{% if m1, ok := overlaidMember(overlay, index, path, "Num", emptyHolder_Num.Num); ok %}{% if comma %} , {% endif %}"num":{%d= int(m1) %}{% code comma = true %}{% endif %}
+				{% elseif filler.FillOneof(index, append(path, ".Ref"...)) %}{% if m3, ok := overlaidMember(overlay, index, path, "Ref", &emptyRef); ok && m3 != nil %}{% if comma %} , {% endif %}"ref":{% code m3Path := append(path, ".Ref"...) %}{% code m3Touched := overlay.Touched(index, m3Path) %}{% if m3Touched %}{%= refJSONWithOverlay(m3, overlay, index, m3Path) %}{% else %}{%= refJSON(m3, FieldsMasksZero) %}{% endif %}{% code comma = true %}{% endif %}
+				{% endif %}
+			{% elseif d.Kind != nil %}
 				{%code log.Printf("openrtb: unknown implementor for oneof field d.Kind, omitting it. Value: %+v", d.Kind) %}
-			{% endif %}{% endif %}
+			{% endif %}
 {% code fTail := overlaid(overlay, index, path, "Tail", d.Tail) %}
 {% if fTail != 0 %}
 			{% if comma %} , {% endif %}

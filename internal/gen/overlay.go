@@ -155,7 +155,11 @@ func (e *qtplEmitter) overlayField(className string, fi fieldInfo, write fieldWr
 	if test := write.testOf(local); test != "" {
 		field = "{% if " + test + " %}" + field + "{% endif %}"
 	}
-	return fmt.Sprintf("{%% code %[1]s := overlaid(overlay, index, path, \"%[2]s\", d.%[2]s) %%}\n%[3]s\n", local, fi.name, field), nil
+	read := fmt.Sprintf("overlaid(overlay, index, path, \"%[1]s\", d.%[1]s)", fi.name)
+	if fi.shape.isMessagePointer() {
+		read = fmt.Sprintf("overlaidMessage(overlay, index, path, \"%[1]s\", d.%[1]s, &empty%[2]s)", fi.name, fi.shape.elem.typeName)
+	}
+	return fmt.Sprintf("{%% code %s := %s %%}\n%s\n", local, read, field), nil
 }
 
 // overlayValue writes the value held in local, a variable of the type of the field.
@@ -183,44 +187,89 @@ func (e *qtplEmitter) overlayValue(className string, fi fieldInfo, local string,
 }
 
 // overlayOneof asks the overlay about the member the oneof holds, not about the oneof
-// itself, which has no path of its own. Dropping the member leaves the oneof empty.
+// itself, which has no path of its own. Dropping the member leaves the oneof empty. For a
+// oneof that holds nothing an OverlayOneofFiller picks the member to write.
+//
+// A oneof holds nothing when it is nil, and when it holds the wrapper of a message that
+// is not set, as code that builds a message can leave it: nothing is written for either.
+// The second is told from a member that is there only for an overlay that fills oneofs,
+// so that any other overlay is asked exactly what it was asked before.
 func (e *qtplEmitter) overlayOneof(fi fieldInfo) (string, error) {
-	var out strings.Builder
-	fmt.Fprintf(&out, "{%% if d.%s != nil %%}{%% ", fi.name)
-	for i, variant := range e.f.registry.oneofOf(fi.shape.typeName).variantsInOrder() {
-		member, err := e.overlayMember(i, variant)
+	variants := e.f.registry.oneofOf(fi.shape.typeName).variantsInOrder()
+
+	var filled strings.Builder
+	for i, variant := range variants {
+		if !variant.hasValue {
+			continue
+		}
+		source := fmt.Sprintf("empty%s.%s", variant.wrapper, variant.value.name)
+		if variant.value.shape.isMessagePointer() {
+			source = "&empty" + variant.value.shape.elem.typeName
+		}
+		member, isWritten, err := e.overlayMember(i, variant, source)
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&out, "if v%d, ok := d.%s.(*%s); ok %%}\n\t\t\t\t%s\n\t\t\t{%% else", i, fi.name, variant.wrapper, member)
+		if !isWritten {
+			continue
+		}
+		keyword := "elseif"
+		if filled.Len() == 0 {
+			keyword = "if"
+		}
+		fmt.Fprintf(&filled, "\t\t\t\t{%% %s filler.FillOneof(index, append(path, \".%s\"...)) %%}%s\n", keyword, variant.value.name, member)
 	}
-	out.WriteString(" %}\n")
-	out.WriteString(e.usesPackage("log", fmt.Sprintf("\t\t\t\t{%%code log.Printf(\"openrtb: unknown implementor for oneof field d.%[1]s, omitting it. Value: %%+v\", d.%[1]s) %%}\n", fi.name)))
-	out.WriteString("\t\t\t{% endif %}{% endif %}\n")
-	return out.String(), nil
+
+	var held strings.Builder
+	keyword := "if"
+	for i, variant := range variants {
+		source, test := "", "ok"
+		if variant.hasValue {
+			source = fmt.Sprintf("v%d.%s", i, variant.value.name)
+			if filled.Len() > 0 && variant.value.shape.isMessagePointer() {
+				test = fmt.Sprintf("ok && (%s != nil || !fillsOneofs(overlay))", source)
+			}
+		}
+		member, _, err := e.overlayMember(i, variant, source)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&held, "{%% %s v%d, ok := d.%s.(*%s); %s %%}\n\t\t\t\t%s\n\t\t\t", keyword, i, fi.name, variant.wrapper, test, member)
+		keyword = "elseif"
+	}
+	unknown := e.usesPackage("log", fmt.Sprintf("\t\t\t\t{%%code log.Printf(\"openrtb: unknown implementor for oneof field d.%[1]s, omitting it. Value: %%+v\", d.%[1]s) %%}\n", fi.name))
+
+	if filled.Len() == 0 {
+		return fmt.Sprintf("{%% if d.%s != nil %%}%s{%% else %%}\n%s\t\t\t{%% endif %%}{%% endif %%}\n", fi.name, held.String(), unknown), nil
+	}
+	return fmt.Sprintf("%s{%% elseif filler, ok := overlay.(OverlayOneofFiller); ok %%}\n%s\t\t\t\t{%% endif %%}\n\t\t\t{%% elseif d.%s != nil %%}\n%s\t\t\t{%% endif %%}\n",
+		held.String(), filled.String(), fi.name, unknown), nil
 }
 
-func (e *qtplEmitter) overlayMember(i int, variant oneofVariant) (string, error) {
+// overlayMember writes the member of a oneof read from source, and reports whether the
+// overlay has a say in it: a member that is never written, or has no value, is left to the
+// plain writer of its wrapper.
+func (e *qtplEmitter) overlayMember(i int, variant oneofVariant, source string) (string, bool, error) {
 	empty := fmt.Sprintf("{%%= %s(v%d, FieldsMasksZero) %%}", generateQtcName(variant.wrapper), i)
 	if !variant.hasValue {
-		return empty, nil
+		return empty, false, nil
 	}
 	write := decideFieldWrite(variant.wrapper, variant.value, e.f.opts.Policy, true)
 	if write.rule == writeNever {
-		return empty, nil
+		return empty, false, nil
 	}
 
 	local := fmt.Sprintf("m%d", i)
 	value, err := e.overlayValue(variant.wrapper, variant.value, local, write)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	test := "ok"
 	if set := write.testOf(local); set != "" {
 		test += " && " + set
 	}
-	return fmt.Sprintf("{%% if %s, ok := overlaidMember(overlay, index, path, \"%[2]s\", v%[3]d.%[2]s); %[4]s %%}%[5]s{%% endif %%}",
-		local, variant.value.name, i, test, formatTemplate(variant.jsonName, value, true)), nil
+	return fmt.Sprintf("{%% if %s, ok := overlaidMember(overlay, index, path, \"%s\", %s); %s %%}%s{%% endif %%}",
+		local, variant.value.name, source, test, formatTemplate(variant.jsonName, value, true)), true, nil
 }
 
 // overlayIndexedList writes a list whose elements the overlay tells apart. The bracket is
@@ -296,6 +345,11 @@ const (
 	OverlayDrop
 	// OverlaySet means the replacement value is written.
 	OverlaySet
+	// OverlayCreate is OverlayKeep for a field that holds a message, with one difference:
+	// a message that is not set is written as an empty one, and the overlay is asked about
+	// each of its fields, so OverlaySet can fill them. Touched has to report such a message
+	// as touched. It does not fill a oneof that holds nothing, see OverlayOneofFiller.
+	OverlayCreate
 )
 
 // Overlay changes a message while it is serialised, see WriteJSONWithOverlay.
@@ -314,12 +368,33 @@ type Overlay interface {
 
 	// Lookup returns what to do with the field at path. It is asked before the field is
 	// checked for being set, so OverlaySet can fill a field the message does not have. It
-	// is not asked about anything inside a message that is not set or was dropped.
+	// is not asked about anything inside a message that was dropped, or that is not set
+	// and not made by OverlayCreate.
 	//
 	// For OverlaySet the pointer leads to a value of the type of the field: for Tmax *int32
 	// it is a **int32. The value is only read. For an element of an indexed list only
 	// OverlayDrop has an effect.
 	Lookup(index int, path []byte) (OverlayAction, unsafe.Pointer)
+}
+
+// OverlayOneofFiller lets an Overlay fill a oneof the message left empty. It is optional:
+// without it an empty oneof stays empty and the overlay is not asked about its members.
+type OverlayOneofFiller interface {
+	// FillOneof is asked about each member of a oneof that holds nothing, with the path
+	// of the member. The first member it returns true for is written as if the oneof held
+	// it with its zero value, an empty message for a message: Lookup is asked about it
+	// and, for a message that Touched reports, about each of its fields. The other members
+	// are not asked about.
+	//
+	// A oneof holds nothing when it is nil, and when the member it holds is a message
+	// that is not set, a Site member with no site in it: nothing is written for either.
+	FillOneof(index int, path []byte) bool
+}
+
+// fillsOneofs reports whether the overlay is an OverlayOneofFiller.
+func fillsOneofs(overlay Overlay) bool {
+	_, ok := overlay.(OverlayOneofFiller)
+	return ok
 }
 
 // overlayPathPool holds pointers, as putting a slice into a pool allocates.
@@ -349,5 +424,23 @@ func overlaidMember[T any](overlay Overlay, index int, path []byte, field string
 		return *(*T)(replacement), true
 	}
 	return value, true
+}
+
+// overlaidMessage is overlaid for a pointer to a message, which OverlayCreate makes point
+// to empty when the message is not set.
+func overlaidMessage[T any](overlay Overlay, index int, path []byte, field string, value, empty *T) *T {
+	path = append(path, '.')
+	action, replacement := overlay.Lookup(index, append(path, field...))
+	switch action {
+	case OverlayDrop:
+		return nil
+	case OverlaySet:
+		return *(**T)(replacement)
+	case OverlayCreate:
+		if value == nil {
+			return empty
+		}
+	}
+	return value
 }
 `

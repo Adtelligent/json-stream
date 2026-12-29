@@ -35,6 +35,15 @@ const (
 	RedefineSet
 	// RedefineDrop means the field must be left at its zero value.
 	RedefineDrop
+	// RedefineCreate is RedefineKeep for a field that holds a message, with one
+	// difference: a message src does not have is copied from an empty one, and the
+	// redefiner is asked about each of its fields, so it can set them. A message src
+	// does have is copied as one that is touched, without sharing it.
+	//
+	// It is for a single message only: a list or a map is left at its zero value, as
+	// with RedefineDrop. Nor does it fill a oneof that holds nothing, which is up to a
+	// OneofFiller: the oneof has to get one member and no other.
+	RedefineCreate
 )
 
 // FieldRedefiner redefines a field's value while a message is being copied.
@@ -46,7 +55,8 @@ const (
 //   - src: Pointer to the source value.
 //   - dst: Pointer to the destination value.
 //
-// Write to dst only when returning RedefineSet.
+// Write to dst only when returning RedefineSet. src is read-only: inside a message made
+// by RedefineCreate it points into an empty message every copy shares.
 //
 // path and field are read-only, and must not be retained past the call. field is a
 // shared slice created once at package initialisation — writing through it corrupts
@@ -79,10 +89,32 @@ type SubtreeSharer interface {
 	SubtreeTouched(path, field []byte) bool
 }
 
+// OneofFiller is an optional interface of a redefiner that picks a member for an empty
+// oneof. Without it an empty oneof stays empty.
+type OneofFiller interface {
+	// FillOneof is asked about each member until it returns true. That member is then
+	// copied as if it were set but empty. A member holding a nil message counts as empty.
+	FillOneof(path, member []byte) bool
+}
+
+// oneofFiller returns redefiner as a OneofFiller, if it is one.
+func oneofFiller(redefiner FieldRedefiner) (OneofFiller, bool) {
+	filler, ok := redefiner.(OneofFiller)
+	return filler, ok
+}
+
 // shareSubtree reports whether the copy may alias this subtree instead of cloning it.
 func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
 	sharer, ok := redefiner.(SubtreeSharer)
 	return ok && !sharer.SubtreeTouched(path, field)
+}
+
+// orEmpty returns message, or empty when the source does not have it.
+func orEmpty[T any](message, empty *T) *T {
+	if message == nil {
+		return empty
+	}
+	return message
 }
 
 type NoOpFieldRedefiner struct{}
@@ -308,14 +340,23 @@ var OneofVariants = map[string][]func() any{
 	},
 }
 
+// The messages RedefineCreate and OverlayCreate start from, and the members an empty
+// oneof is filled from. They are only read.
+var (
+	emptyOrder_Channel Order_Channel
+	emptyOrder_Customer Order_Customer
+	emptyOrder_Geo Order_Geo
+	emptyOrder_Kiosk Order_Kiosk
+	emptyOrder_Shop Order_Shop
+)
+
 func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
     dst := AcquireOrder()
 
-	if src.ChannelOneof != nil {
-		if v0, ok := src.ChannelOneof.(*Order_Kiosk); ok {
+	if v0, ok := src.ChannelOneof.(*Order_Kiosk); ok {
 			w0 := &Order_Kiosk{}
 			switch redefiner.Redefine("Order.Kiosk", wildcardPath, byteLitKiosk, unsafe.Pointer(&v0.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.ChannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotKiosk...))
 			case RedefineSet:
 				dst.ChannelOneof = w0
@@ -323,14 +364,31 @@ func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
 		} else if v1, ok := src.ChannelOneof.(*Order_Shop); ok && v1.Shop != nil {
 			w1 := &Order_Shop{}
 			switch redefiner.Redefine("Order.Shop", wildcardPath, byteLitShop, unsafe.Pointer(&v1.Shop), unsafe.Pointer(&w1.Shop)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.ChannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotShop...))
 			case RedefineSet:
 				dst.ChannelOneof = w1
 			}
-		} else {
-			log.Printf("unknown ChannelOneof %v", dst.ChannelOneof)
+		} else if filler, ok := oneofFiller(redefiner); ok {
+		switch {
+		case filler.FillOneof(wildcardPath, byteLitKiosk):
+			w0 := &Order_Kiosk{}
+			switch redefiner.Redefine("Order.Kiosk", wildcardPath, byteLitKiosk, unsafe.Pointer(&emptyOrder_Kiosk.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
+			case RedefineKeep, RedefineCreate, RedefineSet:
+				dst.ChannelOneof = w0
+			}
+		case filler.FillOneof(wildcardPath, byteLitShop):
+			w1 := &Order_Shop{}
+			switch redefiner.Redefine("Order.Shop", wildcardPath, byteLitShop, unsafe.Pointer(&emptyOrder_Shop.Shop), unsafe.Pointer(&w1.Shop)) {
+			case RedefineKeep, RedefineCreate:
+				w1.Shop = emptyOrder_Channel.copy(redefiner, append(wildcardPath, byteLitDotShop...))
+				dst.ChannelOneof = w1
+			case RedefineSet:
+				dst.ChannelOneof = w1
+			}
 		}
+	} else if src.ChannelOneof != nil {
+		log.Printf("unknown ChannelOneof %v", dst.ChannelOneof)
 	}
 	if redefiner.Redefine("Order.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
 		dst.Id = src.Id
@@ -380,7 +438,8 @@ func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
 			}
 		}
 	}
-	if redefiner.Redefine("Order.Customer", wildcardPath, byteLitCustomer, unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) == RedefineKeep {
+	switch redefiner.Redefine("Order.Customer", wildcardPath, byteLitCustomer, unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) {
+	case RedefineKeep:
 		if src.Customer == nil {
 			dst.Customer = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitCustomer) {
@@ -388,6 +447,8 @@ func (src *Order) copy(redefiner FieldRedefiner, wildcardPath []byte) *Order {
 		} else {
 			dst.Customer = src.Customer.copy(redefiner, append(wildcardPath, byteLitDotCustomer...))
 		}
+	case RedefineCreate:
+		dst.Customer = orEmpty(src.Customer, &emptyOrder_Customer).copy(redefiner, append(wildcardPath, byteLitDotCustomer...))
 	}
 	if redefiner.Redefine("Order.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
 		if src.Ext == nil {
@@ -416,11 +477,10 @@ func (dst *Order) CopyFrom(src *Order) {
 	wildcardPath := append(initPath, byteLitOrder...)
 	redefiner := DefaultFieldsRedefiner
 
-	if src.ChannelOneof != nil {
-		if v0, ok := src.ChannelOneof.(*Order_Kiosk); ok {
+	if v0, ok := src.ChannelOneof.(*Order_Kiosk); ok {
 			w0 := &Order_Kiosk{}
 			switch redefiner.Redefine("Order.Kiosk", wildcardPath, byteLitKiosk, unsafe.Pointer(&v0.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.ChannelOneof = v0.copy(redefiner, append(wildcardPath, byteLitDotKiosk...))
 			case RedefineSet:
 				dst.ChannelOneof = w0
@@ -428,14 +488,31 @@ func (dst *Order) CopyFrom(src *Order) {
 		} else if v1, ok := src.ChannelOneof.(*Order_Shop); ok && v1.Shop != nil {
 			w1 := &Order_Shop{}
 			switch redefiner.Redefine("Order.Shop", wildcardPath, byteLitShop, unsafe.Pointer(&v1.Shop), unsafe.Pointer(&w1.Shop)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.ChannelOneof = v1.copy(redefiner, append(wildcardPath, byteLitDotShop...))
 			case RedefineSet:
 				dst.ChannelOneof = w1
 			}
-		} else {
-			log.Printf("unknown ChannelOneof %v", dst.ChannelOneof)
+		} else if filler, ok := oneofFiller(redefiner); ok {
+		switch {
+		case filler.FillOneof(wildcardPath, byteLitKiosk):
+			w0 := &Order_Kiosk{}
+			switch redefiner.Redefine("Order.Kiosk", wildcardPath, byteLitKiosk, unsafe.Pointer(&emptyOrder_Kiosk.Kiosk), unsafe.Pointer(&w0.Kiosk)) {
+			case RedefineKeep, RedefineCreate, RedefineSet:
+				dst.ChannelOneof = w0
+			}
+		case filler.FillOneof(wildcardPath, byteLitShop):
+			w1 := &Order_Shop{}
+			switch redefiner.Redefine("Order.Shop", wildcardPath, byteLitShop, unsafe.Pointer(&emptyOrder_Shop.Shop), unsafe.Pointer(&w1.Shop)) {
+			case RedefineKeep, RedefineCreate:
+				w1.Shop = emptyOrder_Channel.copy(redefiner, append(wildcardPath, byteLitDotShop...))
+				dst.ChannelOneof = w1
+			case RedefineSet:
+				dst.ChannelOneof = w1
+			}
 		}
+	} else if src.ChannelOneof != nil {
+		log.Printf("unknown ChannelOneof %v", dst.ChannelOneof)
 	}
 	if redefiner.Redefine("Order.Id", wildcardPath, byteLitId, unsafe.Pointer(&src.Id), unsafe.Pointer(&dst.Id)) == RedefineKeep {
 		dst.Id = src.Id
@@ -485,7 +562,8 @@ func (dst *Order) CopyFrom(src *Order) {
 			}
 		}
 	}
-	if redefiner.Redefine("Order.Customer", wildcardPath, byteLitCustomer, unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) == RedefineKeep {
+	switch redefiner.Redefine("Order.Customer", wildcardPath, byteLitCustomer, unsafe.Pointer(&src.Customer), unsafe.Pointer(&dst.Customer)) {
+	case RedefineKeep:
 		if src.Customer == nil {
 			dst.Customer = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitCustomer) {
@@ -493,6 +571,8 @@ func (dst *Order) CopyFrom(src *Order) {
 		} else {
 			dst.Customer = src.Customer.copy(redefiner, append(wildcardPath, byteLitDotCustomer...))
 		}
+	case RedefineCreate:
+		dst.Customer = orEmpty(src.Customer, &emptyOrder_Customer).copy(redefiner, append(wildcardPath, byteLitDotCustomer...))
 	}
 	if redefiner.Redefine("Order.Ext", wildcardPath, byteLitExt, unsafe.Pointer(&src.Ext), unsafe.Pointer(&dst.Ext)) == RedefineKeep {
 		if src.Ext == nil {
@@ -922,7 +1002,8 @@ func (src *Order_Customer) copy(redefiner FieldRedefiner, wildcardPath []byte) *
 	if redefiner.Redefine("Order_Customer.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
-	if redefiner.Redefine("Order_Customer.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+	switch redefiner.Redefine("Order_Customer.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) {
+	case RedefineKeep:
 		if src.Geo == nil {
 			dst.Geo = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitGeo) {
@@ -930,6 +1011,8 @@ func (src *Order_Customer) copy(redefiner FieldRedefiner, wildcardPath []byte) *
 		} else {
 			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 		}
+	case RedefineCreate:
+		dst.Geo = orEmpty(src.Geo, &emptyOrder_Geo).copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 	}
 
     return dst
@@ -953,7 +1036,8 @@ func (dst *Order_Customer) CopyFrom(src *Order_Customer) {
 	if redefiner.Redefine("Order_Customer.Name", wildcardPath, byteLitName, unsafe.Pointer(&src.Name), unsafe.Pointer(&dst.Name)) == RedefineKeep {
 		dst.Name = src.Name
 	}
-	if redefiner.Redefine("Order_Customer.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) == RedefineKeep {
+	switch redefiner.Redefine("Order_Customer.Geo", wildcardPath, byteLitGeo, unsafe.Pointer(&src.Geo), unsafe.Pointer(&dst.Geo)) {
+	case RedefineKeep:
 		if src.Geo == nil {
 			dst.Geo = nil
 		} else if shareSubtree(redefiner, wildcardPath, byteLitGeo) {
@@ -961,6 +1045,8 @@ func (dst *Order_Customer) CopyFrom(src *Order_Customer) {
 		} else {
 			dst.Geo = src.Geo.copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 		}
+	case RedefineCreate:
+		dst.Geo = orEmpty(src.Geo, &emptyOrder_Geo).copy(redefiner, append(wildcardPath, byteLitDotGeo...))
 	}
 }
 

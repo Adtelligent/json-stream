@@ -63,6 +63,7 @@ func (f *srcFile) unmarshalFile() (string, error) {
 	buf.WriteString(extensionTail)
 
 	for oneof := range f.registry.oneofsInOrder() {
+		_, isStrict := f.strict[oneof.iface]
 		for _, variant := range oneof.variantsInOrder() {
 			if !variant.hasValue {
 				continue
@@ -72,7 +73,11 @@ func (f *srcFile) unmarshalFile() (string, error) {
 			block = strings.Replace(block, "{firstFieldName}", variant.value.name, -1)
 			// The interface type name is the unexported type string, e.g. "isBidRequest_DistributionchannelOneof"
 			block = strings.Replace(block, "{interfaceType}", oneof.iface, -1)
-			buf.WriteString(block)
+			check := ""
+			if isStrict {
+				check = strictCheck(oneof, variant)
+			}
+			buf.WriteString(strings.Replace(block, "{strictCheck}", check, 1))
 		}
 	}
 
@@ -224,10 +229,20 @@ var decoderTemplate = `type {decoderName} struct {
 
 func (d {decoderName}) GetFieldName() string { return d.fieldName }
 
+// Decode reads the member into the oneof. A null is a member the message does not have:
+// it takes back this member if the oneof holds it, as a null does for any other field,
+// and leaves another member alone, so that "app":null does not cost a request its site.
 func (d {decoderName}) Decode(ptr unsafe.Pointer, iter *jsoniter.Iterator) {
-	instance := new({impl})
+	oneof := (*{interfaceType})(ptr)
+	if iter.ReadNil() {
+		if _, ok := (*oneof).(*{impl}); ok {
+			*oneof = nil
+		}
+		return
+	}
+{strictCheck}	instance := new({impl})
 	iter.ReadVal(&instance.{firstFieldName})
-	*((*{interfaceType})(ptr)) = instance
+	*oneof = instance
 }
 `
 var customExtensionTemplate = `type customExtension struct{}

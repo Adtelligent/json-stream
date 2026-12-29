@@ -7,6 +7,7 @@ type Options struct {
 	HasCopyFunctions bool
 	Policy           FieldPolicy
 	Overlay          map[string][]string
+	StrictOneofs     map[string][]string
 }
 
 type Output struct {

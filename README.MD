@@ -121,6 +121,7 @@ This produces the `*.gen.qtpl.go` your project actually compiles.
 | `-bytesStringFields` | Treat every `[]byte` field as a JSON string rather than base64 |
 | `-bytesStringFieldsConfig=FILE` | The same, for named fields only |
 | `-overlay=FILE` | Generate `WriteJSONWithOverlay` for the named messages. The fields listed are their repeated messages whose elements the overlay addresses by index |
+| `-strictOneofs=FILE` | Make the named oneofs fail to parse when the JSON gives two of their members. The fields listed are the oneof fields of the message. Every other oneof keeps the member given last |
 
 Config files are `{"MessageName": ["Field1", "Field2"]}`.
 
@@ -142,6 +143,7 @@ const (
     RedefineKeep RedefineResult = iota // you did not touch dst; copy the field as usual
     RedefineSet                        // you wrote a replacement into dst
     RedefineDrop                       // leave the field at its zero value
+    RedefineCreate                     // RedefineKeep, but a message src lacks is created empty
 )
 
 type FieldRedefiner interface {
@@ -166,6 +168,54 @@ Three results rather than a bool because for a member of a oneof, "I replaced it
 "leave it out" are different outcomes: the first has to wrap the new value back into
 the oneof, the second has to leave the oneof empty. A bool cannot say which.
 
+**`RedefineCreate` sets a field inside a message the source does not have.** The copy
+never descends into a missing message, so a redefiner is not asked about
+`BidRequest.Site.Publisher.Id` when the site has no publisher. Answer `RedefineCreate`
+for `Publisher` itself and the copy starts from an empty publisher and asks about each
+of its fields as usual, so `RedefineSet` can fill them:
+
+```go
+func (r rules) Redefine(typ string, path, field []byte, src, dst unsafe.Pointer) RedefineResult {
+    switch string(path) + "." + string(field) {
+    case "BidRequest.Site.Publisher":
+        return RedefineCreate
+    case "BidRequest.Site.Publisher.Id":
+        *(**string)(dst) = &r.publisherID
+        return RedefineSet
+    }
+    return RedefineKeep
+}
+```
+
+A publisher that is there is copied as usual and keeps its other fields. Return it for a
+field that holds a single message only: a list or a map is left empty, as with
+`RedefineDrop`. A message created with nothing set in it is an empty message, not
+a missing one, so answer `RedefineCreate` only when something below will be set.
+
+**`OneofFiller` fills a oneof the source left empty.** A oneof holds one member at
+most, so it cannot be filled member by member the way a message is filled field by
+field: which member it gets has to be decided first. A redefiner that also implements
+
+```go
+type OneofFiller interface {
+    FillOneof(path, member []byte) bool
+}
+```
+
+is asked about each member of an empty oneof, e.g.
+`path` `BidRequest` and `member` `Site`. The first member it returns true for is copied
+as if the oneof held it with its zero value, an empty message for a message: `Redefine`
+is asked about it and about each of its fields, so `RedefineSet` can fill them and
+`RedefineDrop` still leaves the oneof empty. The other members are not asked about, and
+a oneof that holds a member is never asked about here at all, so one member cannot
+replace another. Without `OneofFiller` an empty oneof stays empty, as before.
+
+A oneof is empty when it is nil, and when the member it holds is a message that is not
+set, a `Site` member with no site in it: nothing is written for it, so it is filled like
+a oneof that is nil. Parsing does not leave a oneof that way: a member given as `null`
+is one the message does not have, so `{"site":null}` is read as an empty oneof, and
+`{"site":{...},"app":null}` as a request with a site.
+
 Note that `typ` names the *message type*, so two paths through the same message share
 it — `BidRequest_Geo.Country` is both the device's and the user's country. When a
 redefiner has to tell them apart, key on `path`+`field`, not on `typ`.
@@ -181,10 +231,30 @@ type Overlay interface {
     // Whether anything at or below path may change; if not, it is written without
     // further questions.
     Touched(index int, path []byte) bool
-    // OverlayKeep, OverlayDrop, or OverlaySet with a pointer to a value of the field's type.
+    // OverlayKeep, OverlayDrop, OverlayCreate, or OverlaySet with a pointer to a value of
+    // the field's type.
     Lookup(index int, path []byte) (OverlayAction, unsafe.Pointer)
 }
 ```
+
+Nothing is asked about the fields of a message that is not set, so `OverlaySet` cannot
+reach into one. `OverlayCreate` is the counterpart of `RedefineCreate`: answered for a
+field that holds a message, it writes a message that is not set as an empty one and asks
+about its fields, and leaves one that is set as it is. `Touched` has to be true for it.
+
+An empty oneof is filled the same way as in a copy, by an overlay that also implements
+`OverlayOneofFiller`:
+
+```go
+type OverlayOneofFiller interface {
+    FillOneof(index int, path []byte) bool // path is that of the member, e.g. BidRequest.Site
+}
+```
+
+The first member it returns true for is written as if the oneof held it with its zero
+value, after `Lookup` was asked about it. A member that is a message that is not set
+counts as an empty oneof here as well. Neither creating a message nor filling a oneof
+allocates: both start from empty values the package declares once and only reads.
 
 `path` is the full path, e.g. `BidRequest.Device.Geo.Country`, and is only valid during the
 call. With `{"BidRequest": ["Imp"]}` as the `-overlay` config, the elements of
@@ -197,13 +267,29 @@ they are only generated for the messages the named ones can reach.
 
 ## Oneof support
 
-A protobuf oneof becomes an interface field, which needs help in three places, all of
+A protobuf oneof becomes an interface field, which needs help in six places, all of
 which the generator emits:
 
+- Parsing maps the JSON key of each member onto the one interface field. A member given
+  as `null` is a member the message does not have: it takes back that member if the oneof
+  holds it, as a `null` does for any field, and leaves another member alone. So
+  `{"site":{...},"app":null}` is a request with a site, in either order of the keys.
+- A JSON that gives two members of one oneof is read with the last of them, unless the
+  `-strictOneofs` config names the oneof. A strict oneof takes one member, and a second one
+  is a parse error that names both in the order they come:
+  `both "site" and "app" are given, only one of them is allowed`. A member given as
+  `null` is still not a member, so `{"site":{...},"app":null}` is read as above, and the
+  same member given twice keeps the last. The check is on what the oneof holds when a
+  member arrives, so it also refuses a member read into a value that already holds
+  another one. With `{"BidRequest": ["DistributionchannelOneof"]}` as the config, only
+  `site` and `app` are checked.
 - Its members get their own entries in the field type map, under the type of the
   wrapper's inner field, so a redefiner can address `BidRequest.Site` directly.
 - The copy hands the redefiner the inner field of a fresh wrapper, not the interface,
   so writing to `dst` is type-safe.
+- A oneof that holds nothing has no member to ask about, so a redefiner or an overlay
+  has to pick one before it can set anything in it: see `OneofFiller` and
+  `OverlayOneofFiller` above.
 - `OneofVariants` lists the concrete wrappers each oneof can hold, because the
   implementors of an unexported interface cannot be enumerated at run time. Anything
   walking the schema — building a field dictionary, indexing paths — needs it, or it

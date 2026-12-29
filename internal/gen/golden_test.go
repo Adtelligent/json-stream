@@ -31,6 +31,7 @@ type goldenCase struct {
 	rawStrings          string
 	bytesStrings        string
 	overlay             string
+	strictOneofs        string
 }
 
 var goldenCases = []goldenCase{
@@ -47,6 +48,7 @@ var goldenCases = []goldenCase{
 	{name: "overlay_required_list", hasCopyFunctions: true, required: "testdata/overlay_required_fields.json", overlay: "testdata/overlay.json"},
 	{name: "overlay_collections", fixture: "collections.src.go", hasCopyFunctions: true, overlay: "testdata/overlay_collections.json"},
 	{name: "overlay_oneof_variants", fixture: "oneof_variants.src.go", hasCopyFunctions: true, overlay: "testdata/overlay_collections.json"},
+	{name: "strict_oneofs", fixture: strictOneofsFixture, hasCopyFunctions: true, strictOneofs: "testdata/strict_oneofs.json"},
 }
 
 func (c goldenCase) source(t *testing.T) []byte {
@@ -80,9 +82,14 @@ func (c goldenCase) options(t *testing.T) Options {
 	if c.overlay != "" {
 		overlay = readFieldsConfig(t, c.overlay)
 	}
+	var strictOneofs map[string][]string
+	if c.strictOneofs != "" {
+		strictOneofs = readFieldsConfig(t, c.strictOneofs)
+	}
 
 	return Options{
 		Overlay:          overlay,
+		StrictOneofs:     strictOneofs,
 		IsBoolAsInt:      c.isBoolAsInt,
 		HasCopyFunctions: c.hasCopyFunctions,
 		Policy:           NewFieldPolicy(settings),

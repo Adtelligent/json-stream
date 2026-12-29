@@ -3,7 +3,9 @@ package gen
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -14,6 +16,7 @@ type srcFile struct {
 	registry    *registry
 	opts        Options
 	overlay     overlayPlan
+	strict      map[string]struct{}
 }
 
 func (f *srcFile) init() error {
@@ -30,6 +33,10 @@ func (f *srcFile) init() error {
 		return err
 	}
 	f.overlay, err = newOverlayPlan(reg, f.opts.Overlay)
+	if err != nil {
+		return err
+	}
+	f.strict, err = strictOneofs(reg, f.opts.StrictOneofs)
 	return err
 }
 
@@ -65,6 +72,7 @@ func (f *srcFile) structureFile() (string, error) {
 	result.WriteString("\n}\n")
 	result.WriteString(getTypeMapMethodTemplate)
 	result.WriteString(f.generateOneofVariants())
+	result.WriteString(f.emptyMessages())
 	if f.overlay.isEnabled() {
 		result.WriteString(overlayRuntimeTemplate)
 	}
@@ -95,6 +103,42 @@ func (f *srcFile) fieldTypes() []byte {
 		}
 	}
 	return types.Bytes()
+}
+
+// emptyMessages declares the shared empty messages and oneof wrappers that missing ones
+// are created from. Package-level, so that creating one does not allocate.
+func (f *srcFile) emptyMessages() string {
+	needed := make(map[string]struct{})
+	for className, fi := range f.registry.fieldsInOrder() {
+		if f.registry.isVariant(className) || !(f.opts.HasCopyFunctions || f.overlay.isReached(className)) {
+			continue
+		}
+		switch {
+		case fi.shape.isMessagePointer():
+			needed[fi.shape.elem.typeName] = struct{}{}
+		case fi.shape.kind == shapeOneof:
+			for _, variant := range f.registry.oneofOf(fi.shape.typeName).variantsInOrder() {
+				if !variant.hasValue {
+					continue
+				}
+				needed[variant.wrapper] = struct{}{}
+				if variant.value.shape.isMessagePointer() {
+					needed[variant.value.shape.elem.typeName] = struct{}{}
+				}
+			}
+		}
+	}
+	if len(needed) == 0 {
+		return ""
+	}
+
+	var decls strings.Builder
+	decls.WriteString("\n// The messages RedefineCreate and OverlayCreate start from, and the members an empty\n// oneof is filled from. They are only read.\nvar (\n")
+	for _, name := range slices.Sorted(maps.Keys(needed)) {
+		fmt.Fprintf(&decls, "\tempty%[1]s %[1]s\n", name)
+	}
+	decls.WriteString(")\n")
+	return decls.String()
 }
 
 var byteLiteralReg = regexp.MustCompile(`\[\]byte\("([^"\\]*)"\)`)
@@ -298,6 +342,15 @@ const (
 	RedefineSet
 	// RedefineDrop means the field must be left at its zero value.
 	RedefineDrop
+	// RedefineCreate is RedefineKeep for a field that holds a message, with one
+	// difference: a message src does not have is copied from an empty one, and the
+	// redefiner is asked about each of its fields, so it can set them. A message src
+	// does have is copied as one that is touched, without sharing it.
+	//
+	// It is for a single message only: a list or a map is left at its zero value, as
+	// with RedefineDrop. Nor does it fill a oneof that holds nothing, which is up to a
+	// OneofFiller: the oneof has to get one member and no other.
+	RedefineCreate
 )
 
 // FieldRedefiner redefines a field's value while a message is being copied.
@@ -309,7 +362,8 @@ const (
 //   - src: Pointer to the source value.
 //   - dst: Pointer to the destination value.
 //
-// Write to dst only when returning RedefineSet.
+// Write to dst only when returning RedefineSet. src is read-only: inside a message made
+// by RedefineCreate it points into an empty message every copy shares.
 //
 // path and field are read-only, and must not be retained past the call. field is a
 // shared slice created once at package initialisation — writing through it corrupts
@@ -342,10 +396,32 @@ type SubtreeSharer interface {
 	SubtreeTouched(path, field []byte) bool
 }
 
+// OneofFiller is an optional interface of a redefiner that picks a member for an empty
+// oneof. Without it an empty oneof stays empty.
+type OneofFiller interface {
+	// FillOneof is asked about each member until it returns true. That member is then
+	// copied as if it were set but empty. A member holding a nil message counts as empty.
+	FillOneof(path, member []byte) bool
+}
+
+// oneofFiller returns redefiner as a OneofFiller, if it is one.
+func oneofFiller(redefiner FieldRedefiner) (OneofFiller, bool) {
+	filler, ok := redefiner.(OneofFiller)
+	return filler, ok
+}
+
 // shareSubtree reports whether the copy may alias this subtree instead of cloning it.
 func shareSubtree(redefiner FieldRedefiner, path, field []byte) bool {
 	sharer, ok := redefiner.(SubtreeSharer)
 	return ok && !sharer.SubtreeTouched(path, field)
+}
+
+// orEmpty returns message, or empty when the source does not have it.
+func orEmpty[T any](message, empty *T) *T {
+	if message == nil {
+		return empty
+	}
+	return message
 }
 
 type NoOpFieldRedefiner struct{}

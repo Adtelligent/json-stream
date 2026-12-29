@@ -49,7 +49,7 @@ func (f *srcFile) getCopyFromImplementation(structureName string, si *structInfo
 				template = fmt.Sprintf("\tdst.%s = src.%s\n", field.name, field.name)
 			}
 		case shapeOneof:
-			var interfaceCodeBuffer bytes.Buffer
+			var held, filled bytes.Buffer
 			for i, variant := range f.registry.oneofOf(shape.typeName).variantsInOrder() {
 				if variant.hasValue {
 					innerField := variant.value
@@ -62,27 +62,29 @@ func (f *srcFile) getCopyFromImplementation(structureName string, si *structInfo
 					// source — the wrapper's inner field, not the oneof interface —
 					// so writing to it is type-safe. The new wrapper is only attached
 					// when the redefiner says it wrote something; on RedefineDrop the
-					// oneof is left empty.
-					interfaceCodeBuffer.WriteString(fmt.Sprintf(`if v%[1]d, ok := src.%[2]s.(*%[3]s); ok%[6]s {
+					// oneof is left empty. RedefineCreate keeps the member: the oneof
+					// holds it, so there is nothing to create.
+					held.WriteString(fmt.Sprintf(`if v%[1]d, ok := src.%[2]s.(*%[3]s); ok%[6]s {
 			w%[1]d := &%[3]s{}
 			switch redefiner.Redefine("%[5]s.%[4]s", wildcardPath, []byte("%[4]s"), unsafe.Pointer(&v%[1]d.%[4]s), unsafe.Pointer(&w%[1]d.%[4]s)) {
-			case RedefineKeep:
+			case RedefineKeep, RedefineCreate:
 				dst.%[2]s = v%[1]d.copy(redefiner, append(wildcardPath, []byte(".%[4]s")...))
 			case RedefineSet:
 				dst.%[2]s = w%[1]d
 			}
 		} else `, i, field.name, variant.wrapper, innerField.name, structureName, nilCheck))
+					filled.WriteString(fillVariant(i, field.name, structureName, variant))
 				} else {
-					interfaceCodeBuffer.WriteString(fmt.Sprintf(`if v%[1]d, ok := src.%[2]s.(*%[3]s); ok {
+					held.WriteString(fmt.Sprintf(`if v%[1]d, ok := src.%[2]s.(*%[3]s); ok {
 			dst.%[2]s = v%[1]d.copy(redefiner, wildcardPath)
 		} else `, i, field.name, variant.wrapper))
 				}
 			}
-			interfaceCodeBuffer.WriteString(fmt.Sprintf(`{
-			log.Printf("unknown %[1]s %%v", dst.%[1]s)
-		}`, field.name))
-
-			template = fmt.Sprintf(interfaceCopyTemplate, field.name, interfaceCodeBuffer.Bytes())
+			if filled.Len() == 0 {
+				template = fmt.Sprintf(interfaceCopyTemplate, field.name, held.Bytes())
+			} else {
+				template = fmt.Sprintf(interfaceFillTemplate, field.name, held.Bytes(), filled.Bytes())
+			}
 			result.WriteString(template)
 			continue
 		default:
@@ -92,17 +94,54 @@ func (f *srcFile) getCopyFromImplementation(structureName string, si *structInfo
 		if isVariant {
 			result.WriteString(template)
 		} else {
-			result.WriteString(wrapCpTemplateWithRedefiner(structureName, template, field.name))
+			result.WriteString(wrapCpTemplateWithRedefiner(structureName, template, field))
 		}
 	}
 	return result.Bytes(), nil
 }
 
-func wrapCpTemplateWithRedefiner(className string, template string, fieldName string) string {
+func wrapCpTemplateWithRedefiner(className string, template string, field fieldInfo) string {
 	indentedTemplate := indentLines(template, "\t")
+	redefine := fmt.Sprintf("redefiner.Redefine(\"%[2]s.%[1]s\", wildcardPath, []byte(\"%[1]s\"), unsafe.Pointer(&src.%[1]s), unsafe.Pointer(&dst.%[1]s))", field.name, className)
+	switch {
+	case field.shape.isMessagePointer():
+		return fmt.Sprintf(pointerRedefineTemplate, redefine, indentedTemplate, field.name, field.shape.elem.typeName)
+	case field.shape.kind == shapeMessage:
+		return fmt.Sprintf("\tif result := %s; result == RedefineKeep || result == RedefineCreate {\n%s\t}\n", redefine, indentedTemplate)
+	}
 	// RedefineSet and RedefineDrop both mean "do not copy": dst starts out zeroed, and
 	// a redefiner that returned RedefineSet has already written its replacement.
-	return fmt.Sprintf("\tif redefiner.Redefine(\"%[2]s.%[1]s\", wildcardPath, []byte(\"%[1]s\"), unsafe.Pointer(&src.%[1]s), unsafe.Pointer(&dst.%[1]s)) == RedefineKeep {\n%[3]s\t}\n", fieldName, className, indentedTemplate)
+	return fmt.Sprintf("\tif %s == RedefineKeep {\n%s\t}\n", redefine, indentedTemplate)
+}
+
+// fillVariant writes the case of one member of a oneof that holds nothing: the member the
+// redefiner picks is copied as if the oneof held it with its zero value, an empty message
+// for a message. The redefiner is then asked about it as about a member that is there.
+func fillVariant(i int, fieldName, structureName string, variant oneofVariant) string {
+	member := variant.value
+	attach := fmt.Sprintf("dst.%s = w%d", fieldName, i)
+
+	var cases string
+	switch {
+	case member.shape.isMessagePointer():
+		cases = fmt.Sprintf(`			case RedefineKeep, RedefineCreate:
+				w%[1]d.%[2]s = empty%[3]s.copy(redefiner, append(wildcardPath, []byte(".%[2]s")...))
+				%[4]s
+			case RedefineSet:
+				%[4]s
+`, i, member.name, member.shape.elem.typeName, attach)
+	case member.shape.kind == shapePointer || member.shape.kind == shapeOneof:
+		// Nil is not a value the oneof can hold: only what the redefiner writes fills it.
+		cases = fmt.Sprintf("\t\t\tcase RedefineSet:\n\t\t\t\t%s\n", attach)
+	default:
+		cases = fmt.Sprintf("\t\t\tcase RedefineKeep, RedefineCreate, RedefineSet:\n\t\t\t\t%s\n", attach)
+	}
+
+	return fmt.Sprintf(`		case filler.FillOneof(wildcardPath, []byte("%[2]s")):
+			w%[1]d := &%[3]s{}
+			switch redefiner.Redefine("%[4]s.%[2]s", wildcardPath, []byte("%[2]s"), unsafe.Pointer(&empty%[3]s.%[2]s), unsafe.Pointer(&w%[1]d.%[2]s)) {
+%[5]s			}
+`, i, member.name, variant.wrapper, structureName, cases)
 }
 
 func indentLines(s, prefix string) string {
@@ -341,13 +380,29 @@ var pointerCopyTemplate = `	if src.%[1]s == nil {
 		dst.%[1]s = src.%[1]s.copy(redefiner, append(wildcardPath, []byte(".%[1]s")...))
 	}
 `
+var pointerRedefineTemplate = `	switch %[1]s {
+	case RedefineKeep:
+%[2]s	case RedefineCreate:
+		dst.%[3]s = orEmpty(src.%[3]s, &empty%[4]s).copy(redefiner, append(wildcardPath, []byte(".%[3]s")...))
+	}
+`
 var variantPointerCopyTemplate = `	if src.%[1]s != nil {
 		dst.%[1]s = src.%[1]s.copy(redefiner, wildcardPath)
 	}
 `
 var interfaceCopyTemplate = `
 	if src.%[1]s != nil {
-		%[2]s
+		%[2]s{
+			log.Printf("unknown %[1]s %%v", dst.%[1]s)
+		}
+	}
+`
+var interfaceFillTemplate = `
+	%[2]sif filler, ok := oneofFiller(redefiner); ok {
+		switch {
+%[3]s		}
+	} else if src.%[1]s != nil {
+		log.Printf("unknown %[1]s %%v", dst.%[1]s)
 	}
 `
 var copyFromTemplate = `

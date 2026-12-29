@@ -1,0 +1,158 @@
+{% stripspace %}
+{% import (
+"log"
+) %}
+
+	{% func appJSON(d *App, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("App.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func assetJSON(d *Asset, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if d.Id != 0 && mask.In("Asset.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%d= int(d.Id) %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Kind != nil && mask.In("Asset.Kind") %}{% if v0, ok := d.Kind.(*Asset_Num); ok %}{% code d := v0 %}
+				{% if mask.In("Asset_Num.Num") %}{% if comma %} , {% endif %}"num":{%d= int(d.Num) %}{% code comma = true %}{% endif %}
+			{% elseif v1, ok := d.Kind.(*Asset_Text); ok %}{% code d := v1 %}
+				{% if mask.In("Asset_Text.Text") %}{% if comma %} , {% endif %}"text":{%q= d.Text %}{% code comma = true %}{% endif %}
+			{% elseif v2, ok := d.Kind.(*Asset_Title); ok %}{% code d := v2 %}
+				{% if mask.In("Asset_Title.Title") %}{% if d.Title != nil %}{% if comma %} , {% endif %}"title":{%= titleJSON(d.Title, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.Kind, omitting it. Value: %+v", d.Kind) %}
+			{% endif %}{% endif %}
+	}
+	{% endfunc %}
+
+	{% func asset_NumJSON(d *Asset_Num, mask FieldsMask) %}
+		{% if mask.In("Asset_Num.Num") %}"num":{%d= int(d.Num) %}{% endif %}
+
+	{% endfunc %}
+
+	{% func asset_TextJSON(d *Asset_Text, mask FieldsMask) %}
+		{% if mask.In("Asset_Text.Text") %}"text":{%q= d.Text %}{% endif %}
+
+	{% endfunc %}
+
+	{% func asset_TitleJSON(d *Asset_Title, mask FieldsMask) %}
+		{% if mask.In("Asset_Title.Title") %}{% if d.Title != nil %}"title":{%= titleJSON(d.Title, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func bidJSON(d *Bid, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Bid.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Markup != nil && mask.In("Bid.Markup") %}{% if v0, ok := d.Markup.(*Bid_Adm); ok %}{% code d := v0 %}
+				{% if mask.In("Bid_Adm.Adm") %}{% if comma %} , {% endif %}"adm":{%q= d.Adm %}{% code comma = true %}{% endif %}
+			{% elseif v1, ok := d.Markup.(*Bid_Native); ok %}{% code d := v1 %}
+				{% if mask.In("Bid_Native.Native") %}{% if d.Native != nil %}{% if comma %} , {% endif %}"native":{%= nativeJSON(d.Native, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.Markup, omitting it. Value: %+v", d.Markup) %}
+			{% endif %}{% endif %}
+	}
+	{% endfunc %}
+
+	{% func bid_AdmJSON(d *Bid_Adm, mask FieldsMask) %}
+		{% if mask.In("Bid_Adm.Adm") %}"adm":{%q= d.Adm %}{% endif %}
+
+	{% endfunc %}
+
+	{% func bid_NativeJSON(d *Bid_Native, mask FieldsMask) %}
+		{% if mask.In("Bid_Native.Native") %}{% if d.Native != nil %}"native":{%= nativeJSON(d.Native, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func nativeJSON(d *Native, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Ver) != 0 && mask.In("Native.Ver") %}
+			{% if comma %} , {% endif %}
+			"ver":{%q= d.Ver %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func requestJSON(d *Request, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Request.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+{% if d.Channel != nil && mask.In("Request.Channel") %}{% if v0, ok := d.Channel.(*Request_App); ok %}{% code d := v0 %}
+				{% if mask.In("Request_App.App") %}{% if d.App != nil %}{% if comma %} , {% endif %}"app":{%= appJSON(d.App, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% elseif v1, ok := d.Channel.(*Request_Site); ok %}{% code d := v1 %}
+				{% if mask.In("Request_Site.Site") %}{% if d.Site != nil %}{% if comma %} , {% endif %}"site":{%= siteJSON(d.Site, mask) %}{% code comma = true %}{% endif %}{% endif %}
+			{% else %}
+				{%code log.Printf("openrtb: unknown implementor for oneof field d.Channel, omitting it. Value: %+v", d.Channel) %}
+			{% endif %}{% endif %}
+{% if d.Bid != nil && mask.In("Request.Bid") %}
+			{% if comma %} , {% endif %}
+			"bid":{%= bidJSON(d.Bid, mask) %}
+			{% code comma = true %}
+		{% endif %}
+{% if len(d.Assets) != 0 && mask.In("Request.Assets") %}
+			{% if comma %} , {% endif %}
+			"assets":{% code totaldAssets := len(d.Assets) %}
+			[
+				{% for i, v := range d.Assets %}
+					{%= assetJSON(v, mask) %}
+					{% if i + 1 < totaldAssets %} , {% endif %}
+				{% endfor %}
+			]
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func request_AppJSON(d *Request_App, mask FieldsMask) %}
+		{% if mask.In("Request_App.App") %}{% if d.App != nil %}"app":{%= appJSON(d.App, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func request_SiteJSON(d *Request_Site, mask FieldsMask) %}
+		{% if mask.In("Request_Site.Site") %}{% if d.Site != nil %}"site":{%= siteJSON(d.Site, mask) %}{% endif %}{% endif %}
+
+	{% endfunc %}
+
+	{% func siteJSON(d *Site, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if len(d.Id) != 0 && mask.In("Site.Id") %}
+			{% if comma %} , {% endif %}
+			"id":{%q= d.Id %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+	{% func titleJSON(d *Title, mask FieldsMask) %}
+		{
+		{% code comma := false %}
+{% if d.Len != 0 && mask.In("Title.Len") %}
+			{% if comma %} , {% endif %}
+			"len":{%d= int(d.Len) %}
+			{% code comma = true %}
+		{% endif %}
+	}
+	{% endfunc %}
+
+
+{% endstripspace %}
